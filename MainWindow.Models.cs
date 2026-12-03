@@ -43,14 +43,14 @@ public sealed partial class MainWindow
     private async void ChooseModels(object sender,RoutedEventArgs e)
     {
         var chat=current;
-        if(chat==null || chat==running)return;
+        if(chat==null || runs.ContainsKey(chat))return;
         var dialog=new ModelPickerDialog(Surface.XamlRoot,chat,store.DirectoryPath,coordinatorCatalog,workerCatalog);
         try
         {
             var result=await dialog.ShowAsync();
             coordinatorCatalog=dialog.CoordinatorCatalog??coordinatorCatalog;
             workerCatalog=dialog.WorkerCatalog??workerCatalog;
-            if(result==ContentDialogResult.Primary && !closing && current==chat && running!=chat &&
+            if(result==ContentDialogResult.Primary && !closing && current==chat && !runs.ContainsKey(chat) &&
                 dialog.SelectedCoordinator is ModelChoice c && dialog.SelectedWorker is ModelChoice w)
             {
                 if(chat.Coordinator.Effort!=null && c.Effort==null)chat.RestoreCoordinatorDefault=true;

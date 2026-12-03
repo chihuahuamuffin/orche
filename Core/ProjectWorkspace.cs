@@ -9,6 +9,7 @@ internal sealed record ToolResult(int Code, string Output, string Error);
 internal sealed class ProjectWorkspace(string project, string state)
 {
     private static readonly StringComparison Paths = StringComparison.OrdinalIgnoreCase;
+    private static readonly Dictionary<string, Task> filesBeingApplied = new(StringComparer.OrdinalIgnoreCase);
     private readonly string root = Path.GetFullPath(project);
     private readonly string stateRoot = Path.GetFullPath(state);
     private bool p4;
@@ -201,20 +202,51 @@ internal sealed class ProjectWorkspace(string project, string state)
     public async Task Apply(WorkerRun job, RunLedger ledger, Action save, CancellationToken ct)
     {
         if (job.StagingDirectory == null || job.Paths == null) throw new IOException("수정안 파일이 없습니다.");
-        if (!Directory.Exists(Path.Combine(job.StagingDirectory, "before")) || !Directory.Exists(Path.Combine(job.StagingDirectory, "after")))
+        var paths = job.Paths.Select(n => Resolve(root, n)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Reserve every destination together so overlapping chats recheck the baseline after the first write.
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            Task? previous;
+            lock (filesBeingApplied)
+            {
+                previous = paths.Select(p => filesBeingApplied.GetValueOrDefault(p)).FirstOrDefault(task => task != null);
+                if (previous == null)
+                {
+                    foreach (var path in paths) filesBeingApplied.Add(path, finished.Task);
+                    break;
+                }
+            }
+            await previous.WaitAsync(ct);
+        }
+        try { await ApplyFiles(job, ledger, save, ct); }
+        finally
+        {
+            lock (filesBeingApplied)
+                foreach (var path in paths) filesBeingApplied.Remove(path);
+            finished.SetResult();
+        }
+    }
+
+    private async Task ApplyFiles(WorkerRun job, RunLedger ledger, Action save, CancellationToken ct)
+    {
+        var staging = job.StagingDirectory!;
+        var paths = job.Paths!;
+        if (!Directory.Exists(Path.Combine(staging, "before")) || !Directory.Exists(Path.Combine(staging, "after")))
             throw new IOException("수정안 보관 폴더를 확인할 수 없습니다.");
-        foreach (var n in job.Paths)
+        foreach (var n in paths)
         {
             var local = await Hash(Resolve(root, n), ct);
-            var before = await Hash(Resolve(Path.Combine(job.StagingDirectory, "before"), n), ct);
-            var after = await Hash(Resolve(Path.Combine(job.StagingDirectory, "after"), n), ct);
+            var before = await Hash(Resolve(Path.Combine(staging, "before"), n), ct);
+            var after = await Hash(Resolve(Path.Combine(staging, "after"), n), ct);
             if (job.Manifest != null && !job.Manifest.Contains(new ProposalFile(n, before, after)) || job.Manifest == null && after == "-")
                 throw new IOException("보관된 수정안의 내용을 확인할 수 없습니다: " + n);
             if (local != before && local != after) throw new IOException("작업 중 원본이 변경되었습니다: " + n);
         }
-        foreach (var n in job.Paths)
+        foreach (var n in paths)
         {
-            string dest = Resolve(root, n), before = Resolve(Path.Combine(job.StagingDirectory, "before"), n), after = Resolve(Path.Combine(job.StagingDirectory, "after"), n);
+            string dest = Resolve(root, n), before = Resolve(Path.Combine(staging, "before"), n), after = Resolve(Path.Combine(staging, "after"), n);
             var expected = await Hash(after, ct); var original = await Hash(before, ct); var current = await Hash(dest, ct);
             if (job.Manifest != null && !job.Manifest.Contains(new ProposalFile(n, original, expected)))
                 throw new IOException("수정안의 내용이 변경되었습니다: " + n);

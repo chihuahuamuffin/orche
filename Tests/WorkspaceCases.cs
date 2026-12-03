@@ -6,6 +6,37 @@ using LocalWorkbench.Core;
 
 internal static class WorkspaceCases
 {
+    internal static async Task VerifyConcurrentEdits(string testRoot)
+    {
+        var root=Directory.CreateDirectory(Path.Combine(testRoot,"concurrent-edits")).FullName;
+        var state=Path.Combine(testRoot,"concurrent-state");
+        var first=new ProjectWorkspace(root,state);
+        var second=new ProjectWorkspace(root,state);
+        File.WriteAllText(Path.Combine(root,"shared.cs"),"base");
+        async Task<WorkerRun> Proposal(ProjectWorkspace ws,string name)
+        {
+            var job=new WorkerRun{Title=name,Action="edit",Task=name,Paths=[name+".cs","shared.cs"]};
+            await ws.Prepare(job,default);
+            foreach(var path in job.Paths)File.WriteAllText(Path.Combine(job.WorkingDirectory!,path),name);
+            await ws.Seal(job,default);
+            return job;
+        }
+        var left=await Proposal(first,"left");
+        var right=await Proposal(second,"right");
+        async Task<bool> Apply(ProjectWorkspace ws,WorkerRun job)
+        {
+            try {await ws.Apply(job,new(),()=>{},default);return true;}
+            catch(IOException ex) when(ex.Message.Contains("원본이 변경되었습니다")){return false;}
+        }
+        var applied=await Task.WhenAll(Apply(first,left),Apply(second,right));
+        var winner=applied[0]?"left":"right";
+        var loser=applied[0]?"right":"left";
+        if(applied[0]==applied[1] || File.ReadAllText(Path.Combine(root,"shared.cs"))!=winner ||
+            !File.Exists(Path.Combine(root,winner+".cs")) || File.Exists(Path.Combine(root,loser+".cs")))
+            throw new Exception("Overlapping conversation edits overwrote a result or partially applied a conflict");
+        Console.WriteLine("PASS concurrent conversations detect overlapping edits before writing any conflicting proposal files");
+    }
+
     internal static async Task VerifyScopedEdit(string testRoot)
     {
         string root=Directory.CreateDirectory(Path.Combine(testRoot,"large-client")).FullName;

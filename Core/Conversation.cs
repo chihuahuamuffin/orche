@@ -71,6 +71,7 @@ public sealed class Conversation
     public bool UseProviderWorkerDefault { get; set; }
     public List<ChatLine> Messages { get; set; } = [];
     public List<Attachment> DraftFiles { get; set; } = [];
+    public bool AllowFileEdits { get; set; } = true;
     public string Draft { get; set; } = "";
 
     internal void PrepareReconnectedWorkspace()

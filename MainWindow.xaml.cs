@@ -22,17 +22,25 @@ public sealed partial class MainWindow : Window
     private readonly List<Conversation> chats;
     private readonly CollectionViewSource threadGroups=new(){IsSourceGrouped=true};
     private readonly Dictionary<Conversation,SidebarEntry> sidebarEntries=new();
-    private Conversation? current, running;
-    private CancellationTokenSource? cancel;
-    private RunControl? runControl;
-    private bool painting, importing, closing;
+    private sealed class ChatRun
+    {
+        public CancellationTokenSource Cancellation { get; }=new();
+        public RunControl Control { get; }=new();
+        public System.Collections.ObjectModel.ObservableCollection<string> History { get; }=new();
+        public RunActivity? Activity { get; set; }
+        public long ActivityReceived { get; set; }
+
+        public void Stop(){Control.Stop();Cancellation.Cancel();}
+    }
+    private Conversation? current;
+    private readonly Dictionary<Conversation,ChatRun> runs=new();
+    private ChatRun? CurrentRun=>current==null?null:runs.GetValueOrDefault(current);
+    private readonly HashSet<Conversation> importingFiles=new();
+    private bool painting, closing;
     private bool exitRequested;
     private bool composingText,enterCommittedComposition;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer draftTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer activityTimer;
-    private readonly System.Collections.ObjectModel.ObservableCollection<string> activityHistory=new();
-    private RunActivity? activity;
-    private long activityReceived;
     private ChatLine? selectedWorker, inspectedRequest;
     private int detailMode;
     private bool detailsOpen, sidebarOpen=true, ready, followLatest=true, populatingTurns;
@@ -86,7 +94,6 @@ public sealed partial class MainWindow : Window
         };
         AppWindow.Changed+=(_,e)=>{if(e.DidVisibilityChange)ScheduleQuota();};
         activityTimer.Tick+=(_,_)=>UpdateLiveActivity();
-        ActivityItems.ItemsSource=activityHistory;
         draftTimer.IsRepeating=false;draftTimer.Tick+=(_,_)=>{if(current!=null)store.Save(current);};
         Composer.TextCompositionStarted+=(_,_)=>composingText=true;
         Composer.TextCompositionEnded+=(_,_)=>{
@@ -119,20 +126,23 @@ public sealed partial class MainWindow : Window
     {
         if(exitRequested)return;
         exitRequested=true;
-        if(running==null){Close();return;}
+        if(runs.Count==0){Close();return;}
         AppWindow.Hide();
-        cancel?.Cancel();
+        foreach(var run in runs.Values.ToArray())run.Stop();
     }
     internal bool ExitRequested => exitRequested;
-    internal bool CanClose => exitRequested && running==null;
+    internal bool CanClose => exitRequested && runs.Count==0;
     private void OnClosed(object sender,WindowEventArgs e)
     {
         StopPan();
         closing=true;quotaTimer.Stop();quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
         if(current!=null)store.Save(current);
-        if(running!=null){running.Status="중단됨";running.EndOpenWorkers("중단됨","앱이 종료됐습니다.");store.Save(running);}
-        cancel?.Cancel();
-        if(running==null)store.Dispose();
+        foreach(var (chat,run) in runs.ToArray())
+        {
+            chat.Status="중단됨";chat.EndOpenWorkers("중단됨","앱이 종료됐습니다.");store.Save(chat);
+            run.Stop();
+        }
+        if(runs.Count==0)store.Dispose();
     }
     private async void OpenProject(object sender,RoutedEventArgs e)
     {
@@ -151,7 +161,7 @@ public sealed partial class MainWindow : Window
         InitializeWithWindow.Initialize(chooser,WindowNative.GetWindowHandle(this));
         return await chooser.PickSingleFolderAsync();
     }
-    private bool ProjectIsRunning(string project)=>StringComparer.OrdinalIgnoreCase.Equals(running?.Project,project);
+    private bool ProjectIsRunning(string project)=>runs.Keys.Any(c=>StringComparer.OrdinalIgnoreCase.Equals(c.Project,project));
     private void ProjectMenuOpening(object sender,object args)
     {
         var menu=(MenuFlyout)sender;
@@ -208,7 +218,8 @@ public sealed partial class MainWindow : Window
         followLatest=true;detailMode=0;detailsOpen=false;
         Footer.Visibility=Visibility.Collapsed;
         painting=true;
-        try{Composer.Text=c?.Draft??"";}finally{painting=false;}
+        try{Composer.Text=c?.Draft??"";WritePermission.IsChecked=c?.AllowFileEdits??true;}finally{painting=false;}
+        if(ActivityFlyout.IsOpen)ActivityFlyout.Hide();
         LayoutPanels();DrawList();DrawCurrent();
         QueueTranscriptScroll();
     }
@@ -239,7 +250,7 @@ public sealed partial class MainWindow : Window
                     if(query.Length>0 && !chat.Title.Contains(query,StringComparison.OrdinalIgnoreCase) &&
                         !chat.Project.Contains(query,StringComparison.OrdinalIgnoreCase))continue;
                     if(!sidebarEntries.TryGetValue(chat,out var row))sidebarEntries[chat]=row=new(chat);
-                    row.Update(chat.Status+" · "+Since(Activity(chat)),chat==current,chat==running);
+                    row.Update(chat.Status+" · "+Since(Activity(chat)),chat==current,runs.ContainsKey(chat));
                     rows.Add(row);if(chat==current)selection=row;
                 }
                 if(rows.Count>0)groups.Add(rows);
@@ -270,13 +281,13 @@ public sealed partial class MainWindow : Window
     }
     private void Controls()
     {
-        bool has=current!=null;
+        bool has=current!=null, importing=has && importingFiles.Contains(current!);
+        var run=CurrentRun;
         Composer.IsEnabled=has;AttachButton.IsEnabled=has&&!importing;
-        SendButton.IsEnabled=has&&!importing&&(running==null || running==current && cancel?.IsCancellationRequested==false)&&(!string.IsNullOrWhiteSpace(current!.Draft)||current.DraftFiles.Count>0);
-        Composer.PlaceholderText=running!=null && current==running?"진행 중인 작업에 지시 추가":"작업을 요청하거나 결과에 이어서 질문하세요";
-        StopButton.Visibility=ToVisibility(running!=null&&running==current);
-        WritePermission.IsEnabled=running==null;
-        ModelButton.IsEnabled=has && running!=current;
+        SendButton.IsEnabled=has&&!importing&&!exitRequested && run?.Cancellation.IsCancellationRequested!=true && (!string.IsNullOrWhiteSpace(current!.Draft)||current.DraftFiles.Count>0);
+        Composer.PlaceholderText=run!=null?"진행 중인 작업에 지시 추가":"작업을 요청하거나 결과에 이어서 질문하세요";
+        StopButton.Visibility=ToVisibility(run!=null);
+        WritePermission.IsEnabled=ModelButton.IsEnabled=has && run==null;
         UpdateLiveActivity();
     }
     private static string Elapsed(long start)
@@ -284,22 +295,25 @@ public sealed partial class MainWindow : Window
         var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(start);
         return $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
     }
-    private void ShowActivity(RunActivity update)
+    private void ShowActivity(ChatRun run,RunActivity update)
     {
-        if(closing || cancel?.IsCancellationRequested==true)return;
-        if(activity?.Started!=update.Started)activityHistory.Clear();
-        if(activityHistory.Count==0 || activity?.Detail!=update.Detail)
+        if(closing || run.Cancellation.IsCancellationRequested)return;
+        if(run.Activity?.Started!=update.Started)run.History.Clear();
+        if(run.History.Count==0 || run.Activity?.Detail!=update.Detail)
         {
-            if(activityHistory.Count>=10)activityHistory.RemoveAt(0);
-            activityHistory.Add(Elapsed(update.Started)+"   "+update.Detail);
+            if(run.History.Count>=10)run.History.RemoveAt(0);
+            run.History.Add(Elapsed(update.Started)+"   "+update.Detail);
         }
-        activity=update;
-        activityReceived=System.Diagnostics.Stopwatch.GetTimestamp();
-        UpdateLiveActivity();
+        run.Activity=update;
+        run.ActivityReceived=System.Diagnostics.Stopwatch.GetTimestamp();
+        if(run==CurrentRun)UpdateLiveActivity();
     }
     private void UpdateLiveActivity()
     {
-        bool visible=!closing && running!=null && running==current && activity!=null;
+        var run=CurrentRun;
+        var activity=run?.Activity;
+        if(ActivityItems.ItemsSource!=run?.History)ActivityItems.ItemsSource=run?.History;
+        bool visible=!closing && activity!=null;
         LiveActivityBar.Visibility=ToVisibility(visible);
         LiveRing.IsActive=visible;
         if(!visible)
@@ -309,14 +323,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         if(!activityTimer.IsRunning)activityTimer.Start();
-        bool stopping=cancel?.IsCancellationRequested==true;
-        var logo=stopping?null:SpeakerLogo(activity!.Speaker,"",activity.Speaker==running!.Worker);
+        bool stopping=run!.Cancellation.IsCancellationRequested;
+        var logo=stopping?null:SpeakerLogo(activity!.Speaker,"",activity.Speaker==current!.Worker);
         if(LiveLogo.ContentTemplate!=logo)LiveLogo.ContentTemplate=logo;
         LiveLogo.Visibility=ToVisibility(logo!=null);
         LiveStage.Text=stopping?"중지 처리 중":activity!.Stage;
         LiveDetail.Text=stopping?"실행을 정리하고 있습니다":activity!.Detail;
-        var since=System.Diagnostics.Stopwatch.GetElapsedTime(activityReceived);
-        LiveTime.Text="경과 "+Elapsed(activity!.Started)+(since.TotalSeconds>=15?" · 최근 갱신 "+Elapsed(activityReceived)+" 전":"");
+        var since=System.Diagnostics.Stopwatch.GetElapsedTime(run.ActivityReceived);
+        LiveTime.Text="경과 "+Elapsed(activity!.Started)+(since.TotalSeconds>=15?" · 최근 갱신 "+Elapsed(run.ActivityReceived)+" 전":"");
     }
     private static TextBlock Text(string value,double size=14,bool strong=false) => new(){
         Text=value,FontSize=size,FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal,
@@ -330,25 +344,25 @@ public sealed partial class MainWindow : Window
     private async void SendRequest(object sender,RoutedEventArgs e)=>await Send();
     private async Task Send()
     {
-        if(current==null || importing || running!=null && current!=running)return;
+        if(current==null || importingFiles.Contains(current) || closing || exitRequested)return;
         var c=current;var prompt=Composer.Text;var files=c.DraftFiles.ToArray();
         if(string.IsNullOrWhiteSpace(prompt) && files.Length==0)return;
-        if(running==c)
+        if(runs.TryGetValue(c,out var run))
         {
-            if(cancel?.IsCancellationRequested!=false || runControl==null)return;
-            if(!runControl.Post(prompt,files,u=>{
+            if(run.Cancellation.IsCancellationRequested)return;
+            if(!run.Control.Post(prompt,files,u=>{
                 c.Messages.Add(new("나","추가 지시",prompt,Files:files){InputId=u.Id,RunId=c.Messages.LastOrDefault(m=>m.IsRequest)?.RunId});
                 c.Draft="";c.DraftFiles.Clear();store.Save(c);
             }))return;
             painting=true;Composer.Text="";painting=false;DrawCurrent();return;
         }
         c.Draft=prompt;
-        running=c;cancel=new();runControl=new();draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;
+        run=new();runs.Add(c,run);draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;
         // Clear only the submitted draft; new text typed while the run is active stays with its conversation.
         painting=true;Composer.Text="";painting=false;
         try
         {
-            await new WorkbenchRunner().Run(c,prompt,files,WritePermission.IsChecked==true,store.DirectoryPath,t=>{
+            await new WorkbenchRunner().Run(c,prompt,files,c.AllowFileEdits,store.DirectoryPath,t=>{
                 if(closing)return;
                 bool background=false;
                 if(!exitRequested && t.Status is ("완료" or "실패" or "미해결"))
@@ -358,18 +372,25 @@ public sealed partial class MainWindow : Window
                 }
                 store.Save(t);DrawList();if(t==current)DrawCurrent();
                 if(background)BackgroundResult?.Invoke(t);
-            },cancel.Token,ShowActivity,runControl);
+            },run.Cancellation.Token,update=>ShowActivity(run,update),run.Control);
         }
-        catch(Exception ex){if(!closing){Notify(ex.Message);painting=true;Composer.Text=current?.Draft??"";painting=false;}}
+        catch(Exception ex)
+        {
+            if(!closing)
+            {
+                c.Status="실패";c.Messages.Add(new("실행기","오류",ex.Message));store.Save(c);
+                if(c==current){Notify(ex.Message);painting=true;Composer.Text=c.Draft;painting=false;}
+            }
+        }
         finally
         {
-            runControl?.Stop();runControl=null;cancel.Dispose();cancel=null;running=null;activity=null;activityHistory.Clear();activityTimer.Stop();
-            if(closing)store.Dispose();
-            else if(exitRequested)Close();
-            else {DrawList();DrawCurrent();}
+            run.Control.Stop();runs.Remove(c);run.Cancellation.Dispose();
+            if(closing){if(runs.Count==0)store.Dispose();}
+            else if(exitRequested){if(runs.Count==0)Close();}
+            else {DrawList();if(c==current)DrawCurrent();}
         }
     }
-    private void StopRun(object sender,RoutedEventArgs e){runControl?.Stop();cancel?.Cancel();Controls();}
+    private void StopRun(object sender,RoutedEventArgs e){CurrentRun?.Stop();Controls();}
     private void Notify(string message){Footer.Text=message;Footer.Visibility=Visibility.Visible;}
 
     internal event Action<Conversation>? BackgroundResult;
@@ -394,6 +415,7 @@ public sealed partial class MainWindow : Window
     private void PermissionChanged(object sender,RoutedEventArgs e)
     {
         var toggle=(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)sender;
+        if(!painting && current!=null && CurrentRun==null){current.AllowFileEdits=toggle.IsChecked==true;store.Save(current);}
         toggle.Content=toggle.IsChecked==true?"파일 수정 허용":"파일 읽기 전용";
         ToolTipService.SetToolTip(toggle,toggle.IsChecked==true
             ?"작업 모델이 프로젝트 파일을 수정할 수 있습니다. 조사와 검증은 읽기 전용으로 실행합니다.\n권한 선택 · Ctrl+Shift+A"
@@ -401,7 +423,7 @@ public sealed partial class MainWindow : Window
     }
     private async void PickFiles(object sender,RoutedEventArgs e)
     {
-        if(current==null || importing)return;
+        if(current==null || importingFiles.Contains(current))return;
         var target=current;
         try
         {
@@ -413,11 +435,11 @@ public sealed partial class MainWindow : Window
     }
     private void DragFiles(object sender,DragEventArgs e)
     {
-        e.AcceptedOperation=current!=null&&!importing&&e.DataView.Contains(StandardDataFormats.StorageItems)?DataPackageOperation.Copy:DataPackageOperation.None;
+        e.AcceptedOperation=current!=null&&!importingFiles.Contains(current)&&e.DataView.Contains(StandardDataFormats.StorageItems)?DataPackageOperation.Copy:DataPackageOperation.None;
     }
     private async void DropFiles(object sender,DragEventArgs e)
     {
-        if(current==null||importing||!e.DataView.Contains(StandardDataFormats.StorageItems))return;
+        if(current==null||importingFiles.Contains(current)||!e.DataView.Contains(StandardDataFormats.StorageItems))return;
         var target=current;var deferral=e.GetDeferral();
         try{await Import(target,(await e.DataView.GetStorageItemsAsync()).OfType<StorageFile>());}
         catch(Exception ex){Notify(ex.Message);}finally{deferral.Complete();}
@@ -436,7 +458,7 @@ public sealed partial class MainWindow : Window
 
     private async void InputKey(object sender,KeyRoutedEventArgs e)
     {
-        if(e.Key!=VirtualKey.V || !KeyDown(VirtualKey.Control) || current==null || importing)return;
+        if(e.Key!=VirtualKey.V || !KeyDown(VirtualKey.Control) || current==null || importingFiles.Contains(current))return;
         var target=current;
         try
         {
@@ -445,7 +467,7 @@ public sealed partial class MainWindow : Window
             {e.Handled=true;await Import(target,(await data.GetStorageItemsAsync()).OfType<StorageFile>());}
             else if(data.Contains(StandardDataFormats.Bitmap))
             {
-                e.Handled=true;importing=true;Controls();
+                e.Handled=true;importingFiles.Add(target);Controls();
                 try
                 {
                     using var stream=await (await data.GetBitmapAsync()).OpenReadAsync();
@@ -457,16 +479,16 @@ public sealed partial class MainWindow : Window
                     using var input=encoded.AsStreamForRead();
                     await SaveAttachment(target,$"캡처-{DateTime.Now:HHmmss}.png",input);
                 }
-                finally{importing=false;Controls();}
+                finally{importingFiles.Remove(target);Controls();}
             }
         }
         catch(Exception ex){Notify(ex.Message);}
     }
     private async Task Import(Conversation target,IEnumerable<StorageFile> files)
     {
-        if(importing)return;importing=true;Controls();
+        if(!importingFiles.Add(target))return;Controls();
         try{foreach(var file in files){using var input=await file.OpenStreamForReadAsync();await SaveAttachment(target,file.Name,input);}}
-        finally{importing=false;Controls();}
+        finally{importingFiles.Remove(target);Controls();}
     }
     private async Task SaveAttachment(Conversation target,string name,Stream input)
     {

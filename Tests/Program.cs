@@ -85,6 +85,7 @@ try
     ProjectReconnectCases.Verify(root);
     NotificationCases.Verify();
     await WorkspaceCases.VerifyScopedEdit(root);
+    await WorkspaceCases.VerifyConcurrentEdits(root);
     await QuotaCases.Verify(root);
     await ParallelRuns.Verify(root);
     await CompletionCases.Run([]);
