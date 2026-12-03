@@ -8,11 +8,15 @@ public sealed record Attachment(string Name, string Path, string Mime)
     public bool IsImage => Mime.StartsWith("image/", StringComparison.Ordinal);
 }
 
+public sealed record ReportPreview(string? Summary, string? Question);
+
 public sealed record ChatLine(string Author, string Kind, string Text, string? SessionId = null,
     Attachment[]? Files = null, string? Assignment = null)
 {
     public DateTimeOffset Time { get; init; } = DateTimeOffset.Now;
     public ChangeSet? Changes { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReportPreview? Notification { get; init; }
     public ReviewCheck[]? Checks { get; init; }
     public ModelChoice? Model { get; init; }
     public string? WorkAction { get; init; }

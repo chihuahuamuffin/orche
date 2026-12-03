@@ -20,6 +20,14 @@ internal sealed class ReportText
     private static readonly FontFamily Mono=new("Consolas");
     private static readonly MarkdownPipeline Pipeline=BuildPipeline();
     public string Plain { get; }
+    public string PreviewText
+    {
+        get
+        {
+            var prose=string.Concat(parts.Where(p=>!p.Style.HasFlag(Style.Heading)).Select(p=>p.Text)).Trim();
+            return prose.Length>0?prose:Plain;
+        }
+    }
 
     private static MarkdownPipeline BuildPipeline()
     {

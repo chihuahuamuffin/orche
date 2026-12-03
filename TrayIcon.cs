@@ -69,14 +69,14 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     }
     private void ShowResult(Conversation chat)
     {
-        string title=chat.Status switch {"완료"=>"새 응답이 도착했습니다","실패"=>"작업이 실패했습니다",_=>"작업을 확인해 주세요"};
-        string context=new DirectoryInfo(chat.Project).Name+" · "+chat.Title;
+        var report=new ReportText(chat.Messages[^1].Text);
+        var (title,body)=ResultNotification.Format(chat,report.Plain,report.PreviewText);
         try
         {
             if(notifications!=null)
             {
                 var alert=new AppNotificationBuilder().AddArgument("chat",chat.Id)
-                    .AddText(title).AddText(context).BuildNotification();
+                    .AddText(title).AddText(body).BuildNotification();
                 alert.Tag=chat.UnreadResultTag!;
                 notifications.Show(alert);
                 return;
@@ -84,7 +84,8 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
         }
         catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
         balloonChatId=chat.Id;
-        icon.ShowBalloonTip(5000,title,context,Forms.ToolTipIcon.None);
+        try {icon.ShowBalloonTip(5000,title,body,Forms.ToolTipIcon.None);}
+        catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
     }
     private async void DismissResult(string tag)
     {

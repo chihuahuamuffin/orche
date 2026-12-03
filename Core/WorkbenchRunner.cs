@@ -9,7 +9,7 @@ public sealed class WorkbenchRunner
 {
     private const int MaxWorkers = 24;
     private sealed record PlannedTask(string Title, string Action, string Task, string[]? Paths, bool Optional = false, string? Effort = null, bool Moonshot = false);
-    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false);
+    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false, JsonElement Notification = default);
     private static string Phase(string action) => action switch { "edit" => "구현", "review" => "검증", _ => "조사" };
     private static WorkerRun[] Jobs(Decision d) => d.Action switch
     {
@@ -47,6 +47,8 @@ public sealed class WorkbenchRunner
         reply는 이번 요청에서 아직 위임하지 않았을 때 사용합니다. 위임을 마치면 실제 작업자 보고에 근거하여 finish 하세요. 진행할 수 없거나 사용자 선택이 필요한 상황은 blocked로 설명하세요. reply, finish, blocked의 task는 빈 문자열입니다.
         수정 후에는 독립 review를 먼저 받으세요. 범위 안에서 근거가 있는 결함만 재수정합니다.
         완료하면 무엇이 달라졌고 어떤 실제 증거로 판단했는지 구체적으로 답하세요. 조사라면 질문에 대한 답을 포함하세요.
+        reply·finish·blocked의 report는 사용자가 받을 실제 답이나 구체적 결과부터 쓰세요. notification.summary에는 그 결과를 담은 report의 한 문장을 서식 없이 그대로 넣으세요.
+        사용자 결정 없이는 진행할 수 없으면 blocked로 답하고, report 안에 무엇을 결정해야 하는지 직접 묻는 질문과 이유를 쓰세요. 이때 notification.question에는 그 질문을, summary에는 이유를 그대로 넣으세요. 그 밖에는 question을 생략하세요.
         """;
 
     public async Task Run(Conversation chat, string message, IReadOnlyList<Attachment> attachments,
@@ -70,9 +72,9 @@ public sealed class WorkbenchRunner
             var title = string.IsNullOrWhiteSpace(message) ? files[0].Name : message.Trim();
             chat.Title = title[..Math.Min(42, title.Length)];
         }
-        void Add(string author, string kind, string text, string? session = null, ModelChoice? model = null)
+        void Add(string author, string kind, string text, string? session = null, ModelChoice? model = null, ReportPreview? notification = null)
         {
-            chat.Messages.Add(new(author, kind, text, session) { Model = model }); changed(chat);
+            chat.Messages.Add(new(author, kind, text, session) { Model = model, Notification = notification }); changed(chat);
         }
         var priorStatus = chat.Status;
         var previousProject = chat.ReconnectedFrom;
@@ -310,7 +312,13 @@ public sealed class WorkbenchRunner
                         ledger.Closed = true;
                     }
                     chat.Status = decision.Action == "blocked" || ledger is { Closed: false } ? "미해결" : "완료";
-                    Add(coordinator.Name, decision.Action switch { "reply" => "직접 답변", "finish" => "최종 보고", _ => "미해결 보고" }, decision.Report, neon.SessionId, coordinator);
+                    var notice=decision.Notification;
+                    string? Excerpt(string name)=>notice.ValueKind==JsonValueKind.Object && notice.TryGetProperty(name,out var value) &&
+                        value.ValueKind==JsonValueKind.String ? value.GetString() : null;
+                    var summary=Excerpt("summary");
+                    var question=Excerpt("question");
+                    Add(coordinator.Name, decision.Action switch { "reply" => "직접 답변", "finish" => "최종 보고", _ => "미해결 보고" }, decision.Report, neon.SessionId, coordinator,
+                        summary==null && question==null ? null : new(summary,question));
                     return;
                 }
                 if (ledger == null)
