@@ -270,7 +270,7 @@
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid Width="24" Height="24" VerticalAlignment="Center">
               <ProgressRing x:Name="LiveRing" Width="24" Height="24" MinWidth="0" MinHeight="0" IsActive="False" Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="요청 실행 중"/>
-              <ContentPresenter x:Name="LiveLogo" Content="모델" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+              <ContentPresenter x:Name="LiveLogo" Content="모델" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
             </Grid>
             <TextBlock x:Name="LiveStage" Grid.Column="1" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
             <TextBlock x:Name="LiveTime" Grid.Column="2" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
