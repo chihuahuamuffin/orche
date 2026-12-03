@@ -100,12 +100,14 @@ public sealed partial class MainWindow
         return current.Messages.Skip(index+1).TakeWhile(m=>!m.IsRequest).ToArray();
     }
     private static string Clip(string text,int max)=>text.Length<=max?text:text[..max].TrimEnd()+"…";
-    private static string PreviewText(string text)
+    private static int PreviewLength(string text)
     {
-        var lines=text.Trim().Replace("\r","").Split('\n');
-        var first=string.Join("\n",lines.Take(4)).TrimEnd();
-        string result=Clip(first,360);
-        return lines.Length>4 && result==first?result+"…":result;
+        int end=Math.Min(text.Length,360),lines=1;
+        for(int i=0;i<end;i++)
+            if(text[i]=='\n' && ++lines>4){end=i;break;}
+        if(end==text.Length)return end;
+        if(end>0 && char.IsHighSurrogate(text[end-1]))end--;
+        return text.AsSpan(0,end).TrimEnd().Length;
     }
     private static List<ReviewCheck> LatestChecks(IEnumerable<ChatLine> reports)=>
         ReviewCheck.Latest(reports);
@@ -261,16 +263,43 @@ public sealed partial class MainWindow
         row.PointerExited+=(_,_)=>{hovering=false;UpdateActions();};
         row.GettingFocus+=(_,e)=>{focused=e.FocusState!=FocusState.Pointer;UpdateActions();};
         row.LosingFocus+=(_,_)=>{focused=false;UpdateActions();};
-        copy.Click+=(_,_)=>{
-            try
-            {
-                var data=new DataPackage();
-                data.SetText(line.Text);
-                Clipboard.SetContent(data);
-                icon.Glyph="\uE73E";
-            }
-            catch(Exception ex){Notify("메시지를 복사하지 못했습니다. "+ex.Message);}
-        };
+        copy.Click+=(_,_)=>CopyMessage(line.Text,icon);
+        return row;
+    }
+    private void CopyMessage(string source,FontIcon icon)
+    {
+        try
+        {
+            var data=new DataPackage();
+            data.SetText(source);
+            Clipboard.SetContent(data);
+            icon.Glyph="\uE73E";
+        }
+        catch(Exception ex){Notify("메시지를 복사하지 못했습니다. "+ex.Message);}
+    }
+    private FrameworkElement WithReportCopy(FrameworkElement content,string source)
+    {
+        if(string.IsNullOrEmpty(source))return content;
+        var row=new Grid{Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent),ColumnSpacing=4};
+        row.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
+        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        var icon=new FontIcon{Glyph="\uE8C8",FontSize=13};
+        var button=new Button{Content=icon,Style=(Style)Surface.Resources["QuietButton"],Width=28,Height=26,MinWidth=0,MinHeight=0,
+            Padding=new(3),VerticalAlignment=VerticalAlignment.Top,Opacity=0};
+        AutomationProperties.SetName(button,"응답 전문 복사");
+        ToolTipService.SetToolTip(button,"응답 전문 복사");
+        bool hovered=false;
+        void Update()
+        {
+            button.Opacity=hovered || button.FocusState is FocusState.Keyboard or FocusState.Programmatic?1:0;
+            if(button.Opacity==0)icon.Glyph="\uE8C8";
+        }
+        row.PointerEntered+=(_,_)=>{hovered=true;Update();};
+        row.PointerExited+=(_,_)=>{hovered=false;Update();};
+        button.GotFocus+=(_,_)=>Update();
+        button.LostFocus+=(_,_)=>Update();
+        button.Click+=(_,_)=>CopyMessage(source,icon);
+        row.Children.Add(content);Grid.SetColumn(button,1);row.Children.Add(button);
         return row;
     }
     private static DataTemplate? SpeakerLogo(ModelChoice? model,string author,bool codexWorker=false)
@@ -284,30 +313,21 @@ public sealed partial class MainWindow
     private FrameworkElement MessageView(ChatLine line,ChatLine? request)
     {
         if(line.Author=="나")return UserMessageView(line);
-        bool final=line.Kind is "최종 보고" or "미해결 보고";
-        var tile=new StackPanel{Spacing=final?8:4};
+        var tile=new StackPanel{Spacing=4};
         string kind=line.WorkerTitle==null?line.Kind:line.WorkerTitle+" · "+line.Kind;
         var caption=Text($"{line.Author}    {kind}    {line.Time:HH:mm}",12,true);
         caption.Opacity=.82;
         tile.Children.Add(caption);
-        string value=string.IsNullOrWhiteSpace(line.Text) && line.Files?.Length>0?"첨부 파일":line.Text;
-        if(final && !string.IsNullOrWhiteSpace(value))
+        var report=new ReportText(string.IsNullOrWhiteSpace(line.Text) && line.Files?.Length>0?"첨부 파일":line.Text);
+        string value=report.Plain;
+        int previewLength=line.Kind=="직접 답변"?value.Length:PreviewLength(value);
+        var body=Text("",14);
+        void RenderBody(bool full)
         {
-            var content=value.Trim();
-            int cut=content.IndexOf('\n');
-            if(cut<0 || cut>100)
-            {
-                int sentence=content.IndexOf(". ",StringComparison.Ordinal);
-                cut=sentence is >=0 and <100?sentence+1:content.Length<=100?content.Length:0;
-            }
-            if(cut>0)
-            {
-                var title=Text(content[..cut].Trim(),24,true);
-                tile.Children.Add(title);value=content[cut..].TrimStart();
-            }
+            bool clipped=!full && previewLength<value.Length;
+            report.Render(body,clipped?previewLength:value.Length,clipped);
         }
-        string preview=line.Kind=="직접 답변"?value:PreviewText(value);
-        var body=Text(preview,final?15:14);
+        RenderBody(expanded.Contains(line));
         if(value.Length>0)tile.Children.Add(body);
         if(line.Workers is {Length:>0} workers)
         {
@@ -315,11 +335,12 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(cards,"병렬 작업 세션");
             tile.Children.Add(cards);
         }
-        if(preview!=value)
+        if(previewLength<value.Length)
         {
             var toggle=new Button{Content="보고 전문 펼치기",Padding=new(6,2,6,2),FontSize=12};
-            void Update(){bool full=expanded.Contains(line);body.Text=full?value:preview;toggle.Content=full?"전문 접기":"보고 전문 펼치기";}
-            toggle.Click+=(_,_)=>{if(!expanded.Remove(line))expanded.Add(line);Update();};Update();
+            void Update(){bool full=expanded.Contains(line);RenderBody(full);toggle.Content=full?"전문 접기":"보고 전문 펼치기";}
+            toggle.Click+=(_,_)=>{if(!expanded.Remove(line))expanded.Add(line);Update();};
+            if(expanded.Contains(line))toggle.Content="전문 접기";
             tile.Children.Add(toggle);
         }
         if(line.Files!=null)foreach(var file in line.Files)tile.Children.Add(SmallButton(file.Name,()=>Preview(file,false)));
@@ -327,14 +348,15 @@ public sealed partial class MainWindow
             tile.Children.Add(SmallButton(line.IsReviewReport?"검증 근거 열기":"위임 지시와 실행 기록",()=>
                 ShowDetail(line.IsReviewReport?1:0,request,line)));
         var logo=SpeakerLogo(line.Model,line.Author,line.Kind is "작업 보고" or "작업 실패");
-        if(logo==null)return new Border{Child=tile,Padding=new(3,2,4,2)};
+        var copyable=WithReportCopy(tile,line.Text);
+        if(logo==null)return new Border{Child=copyable,Padding=new(3,2,4,2)};
         var row=new Grid{ColumnSpacing=8,Padding=new(3,2,4,2)};
         row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         row.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
         var avatar=new ContentPresenter{Content=line.Author,ContentTemplate=logo,Width=19,Height=19,VerticalAlignment=VerticalAlignment.Top};
         AutomationProperties.SetAccessibilityView(avatar,Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         row.Children.Add(avatar);
-        Grid.SetColumn(tile,1);row.Children.Add(tile);
+        Grid.SetColumn(copyable,1);row.Children.Add(copyable);
         return row;
     }
     private void AddEvidenceLinks(ChatLine request)
@@ -405,7 +427,7 @@ public sealed partial class MainWindow
                     var state=check.Status switch{"pass"=>"통과","fail"=>"실패",_=>"미확인"};
                     Details.Children.Add(Text(state+" · "+check.Criterion,13,true));Details.Children.Add(Text(check.Evidence,13));
                 }
-                Details.Children.Add(Fold("검증 보고 전문",report.Text,report.Checks is not {Length:>0}));
+                Details.Children.Add(FoldReport("검증 보고 전문",report.Text,report.Checks is not {Length:>0}));
                 if(report.Assignment!=null)Details.Children.Add(Fold("위임 지시",report.Assignment));
                 if(report.SessionId!=null)Details.Children.Add(Fold("세션 ID",report.SessionId));
             }
@@ -417,7 +439,7 @@ public sealed partial class MainWindow
         {
             Details.Children.Add(Text(selected.Author+" · "+(selected.WorkerTitle??selected.Kind),15,true));
             if(selected.Assignment!=null)Details.Children.Add(Fold("위임 지시",selected.Assignment,true));
-            Details.Children.Add(Fold("보고 전문",selected.Text,true));
+            Details.Children.Add(FoldReport("보고 전문",selected.Text,true));
             if(selected.SessionId!=null)Details.Children.Add(Fold("세션 ID",selected.SessionId));
         }
         else if(messages.LastOrDefault() is {Kind:"직접 답변"})
@@ -433,6 +455,14 @@ public sealed partial class MainWindow
     private static Expander Fold(string label,string content,bool open=false)=>new(){
         Header=label,Content=Text(content,13),IsExpanded=open,HorizontalAlignment=HorizontalAlignment.Stretch,
         HorizontalContentAlignment=HorizontalAlignment.Stretch};
+    private Expander FoldReport(string label,string source,bool open)
+    {
+        var report=new ReportText(source);
+        var body=Text("",13);
+        report.Render(body,report.Plain.Length);
+        return new Expander{Header=label,Content=WithReportCopy(body,source),IsExpanded=open,
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+    }
 
     private void DrawChanges(ChangeSet? set)
     {

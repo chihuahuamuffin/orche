@@ -108,7 +108,7 @@ public sealed partial class MainWindow
     {
         "5h"=>"5시간","weekly"=>"주간","daily"=>"일간","primary"=>"기본","secondary"=>"추가","individual"=>"개인 지출 한도",_=>period
     };
-    private (QuotaRow Row,string Inline) QuotaDisplay(QuotaProvider provider,string model,string label)
+    private QuotaRow QuotaDisplay(QuotaProvider provider,string model,string label)
     {
         var snapshot=quotaSnapshots.GetValueOrDefault(provider);
         var group=snapshot?.ForModel(provider,model);
@@ -126,29 +126,27 @@ public sealed partial class MainWindow
         }
         if(snapshot!=null)detail.Add($"마지막 조회 {snapshot.CheckedAt.ToLocalTime():MM.dd HH:mm}");
         var logo=(DataTemplate)Application.Current.Resources[provider==QuotaProvider.Codex?"OpenAILogo":"GeminiLogo"];
-        var row=new QuotaRow(logo,label+"  "+summary+(error==null?"":" !"),remaining??0,
+        return new QuotaRow(logo,label+"  "+summary+(error==null?"":" !"),remaining??0,
             string.Join("\n",detail),Sidebar.Visibility,error!=null?"!":remaining.HasValue?"":"?");
-        string inline=windows.Length==0?"—":string.Join(" · ",windows.Select(w=>Period(w.Period)+" "+Percent(w.RemainingPercent)));
-        return (row,inline+(error==null?"":" !"));
     }
     private void DrawQuota()
     {
         var leader=current?.Coordinator;
         var gemini=QuotaDisplay(QuotaProvider.Antigravity,"gemini","Gemini");
         var codex=QuotaDisplay(QuotaProvider.Codex,"codex","Codex");
-        if(!gemini.Row.Equals(GeminiQuotaRow.Content))GeminiQuotaRow.Content=gemini.Row;
-        if(!codex.Row.Equals(CodexQuotaRow.Content))CodexQuotaRow.Content=codex.Row;
+        if(!gemini.Equals(GeminiQuotaRow.Content))GeminiQuotaRow.Content=gemini;
+        if(!codex.Equals(CodexQuotaRow.Content))CodexQuotaRow.Content=codex;
 
         var selected=leader==null || leader.Id.StartsWith("gemini",StringComparison.OrdinalIgnoreCase)
             ?gemini:QuotaDisplay(QuotaProvider.Antigravity,leader.Id,leader.Name);
         var worker=current?.Worker;
         var selectedWorker=worker==null?codex:QuotaDisplay(QuotaProvider.Codex,worker.Id,"Codex");
-        LeaderName.Text=leader?.Label??"모델";
-        LeaderQuota.Text=current==null?"":"  "+selected.Inline;
+        LeaderName.Text=leader?.Name??"모델";
+        LeaderEffort.Text=leader==null?"":" · "+(leader.Effort?.Name??"기본값");
         RouteArrow.Text=current==null?"":"   →   ";
-        WorkerName.Text=worker?.Label??"";
-        WorkerQuota.Text=current==null?"":"  "+selectedWorker.Inline;
-        string detail=current==null?"지휘 및 작업 모델 선택":$"{leader!.Label}\n{selected.Row.Detail}\n\n{worker!.Label}\n{selectedWorker.Row.Detail}";
+        WorkerName.Text=worker?.Name??"";
+        WorkerEffort.Text=worker==null?"":" · "+(worker.Effort?.Name??"기본값");
+        string detail=current==null?"지휘 및 작업 모델 선택":$"{leader!.Label}\n{selected.Detail}\n\n{worker!.Label}\n{selectedWorker.Detail}";
         if(AutomationProperties.GetHelpText(ModelButton)!=detail)
         {
             ToolTipService.SetToolTip(ModelQuotaHint,detail+"\n모델 선택 · Ctrl+Shift+M");
