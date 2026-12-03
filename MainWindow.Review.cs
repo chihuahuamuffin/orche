@@ -273,6 +273,14 @@ public sealed partial class MainWindow
         };
         return row;
     }
+    private static DataTemplate? SpeakerLogo(ModelChoice? model,string author,bool codexWorker=false)
+    {
+        string identity=model==null?author:model.Id+" "+model.Name;
+        string? key=identity.Contains("Gemini",StringComparison.OrdinalIgnoreCase) || identity=="Neon" ? "GeminiLogo" :
+            codexWorker || identity.Contains("GPT",StringComparison.OrdinalIgnoreCase) ||
+            identity.Contains("Codex",StringComparison.OrdinalIgnoreCase) || identity.EndsWith("Astra",StringComparison.OrdinalIgnoreCase) ? "OpenAILogo" : null;
+        return key==null?null:(DataTemplate)Application.Current.Resources[key];
+    }
     private FrameworkElement MessageView(ChatLine line,ChatLine? request)
     {
         if(line.Author=="나")return UserMessageView(line);
@@ -281,14 +289,7 @@ public sealed partial class MainWindow
         string kind=line.WorkerTitle==null?line.Kind:line.WorkerTitle+" · "+line.Kind;
         var caption=Text($"{line.Author}    {kind}    {line.Time:HH:mm}",12,true);
         caption.Opacity=.82;
-        if(final)
-        {
-            var heading=new Grid{ColumnSpacing=8};
-            heading.ColumnDefinitions.Add(new(){Width=GridLength.Auto});heading.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
-            heading.Children.Add(new Border{Style=(Style)Surface.Resources["ReportAuthorMark"],VerticalAlignment=VerticalAlignment.Center});
-            Grid.SetColumn(caption,1);heading.Children.Add(caption);tile.Children.Add(heading);
-        }
-        else tile.Children.Add(caption);
+        tile.Children.Add(caption);
         string value=string.IsNullOrWhiteSpace(line.Text) && line.Files?.Length>0?"첨부 파일":line.Text;
         if(final && !string.IsNullOrWhiteSpace(value))
         {
@@ -325,7 +326,16 @@ public sealed partial class MainWindow
         if(line.Assignment!=null)
             tile.Children.Add(SmallButton(line.IsReviewReport?"검증 근거 열기":"위임 지시와 실행 기록",()=>
                 ShowDetail(line.IsReviewReport?1:0,request,line)));
-        return new Border{Child=tile,Padding=new(3,2,4,2)};
+        var logo=SpeakerLogo(line.Model,line.Author,line.Kind is "작업 보고" or "작업 실패");
+        if(logo==null)return new Border{Child=tile,Padding=new(3,2,4,2)};
+        var row=new Grid{ColumnSpacing=8,Padding=new(3,2,4,2)};
+        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        row.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
+        var avatar=new ContentPresenter{Content=line.Author,ContentTemplate=logo,Width=19,Height=19,VerticalAlignment=VerticalAlignment.Top};
+        AutomationProperties.SetAccessibilityView(avatar,Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        row.Children.Add(avatar);
+        Grid.SetColumn(tile,1);row.Children.Add(tile);
+        return row;
     }
     private void AddEvidenceLinks(ChatLine request)
     {

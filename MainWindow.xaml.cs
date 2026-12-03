@@ -57,6 +57,10 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1240,820));
         var data=Environment.GetEnvironmentVariable("NEON_WORKBENCH_STATE");
         store=new ConversationStore(string.IsNullOrWhiteSpace(data)?ConversationStore.DefaultDirectory:data);
+        // Isolated UI tests exercise the same timer with a shorter interval.
+        if(!string.Equals(store.DirectoryPath,ConversationStore.DefaultDirectory,StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(Environment.GetEnvironmentVariable("ORCHE_TEST_QUOTA_INTERVAL_SECONDS"),out int seconds) && seconds>0)
+            quotaInterval=TimeSpan.FromSeconds(seconds);
         foreach(var provider in Enum.GetValues<QuotaProvider>())
             if(store.LoadQuota(provider) is {} snapshot)quotaSnapshots[provider]=snapshot;
         preferredSidebarWidth=store.LoadSidebarWidth();
@@ -70,6 +74,12 @@ public sealed partial class MainWindow : Window
         }
         draftTimer=DispatcherQueue.CreateTimer();draftTimer.Interval=TimeSpan.FromMilliseconds(450);
         activityTimer=DispatcherQueue.CreateTimer();activityTimer.Interval=TimeSpan.FromSeconds(1);
+        quotaTimer=DispatcherQueue.CreateTimer();
+        quotaTimer.IsRepeating=false;
+        quotaTimer.Tick+=async (_,_)=>{
+            if(!closing && Surface.IsLoaded && AppWindow.IsVisible)await RefreshQuotas();
+        };
+        AppWindow.Changed+=(_,e)=>{if(e.DidVisibilityChange)ScheduleQuota();};
         activityTimer.Tick+=(_,_)=>UpdateLiveActivity();
         ActivityItems.ItemsSource=activityHistory;
         draftTimer.IsRepeating=false;draftTimer.Tick+=(_,_)=>{if(current!=null)store.Save(current);};
@@ -86,7 +96,7 @@ public sealed partial class MainWindow : Window
         Surface.PreviewKeyDown+=WindowShortcut;
         Closed+=OnClosed;
         ready=true;
-        Surface.Loaded+=(_,_)=>LayoutPanels();
+        Surface.Loaded+=(_,_)=>{LayoutPanels();ScheduleQuota();};
         WorkspaceGrid.SizeChanged+=(_,_)=>LayoutPanels();
         var args=Environment.GetCommandLineArgs();
         int i=Array.IndexOf(args,"--project");
@@ -111,7 +121,7 @@ public sealed partial class MainWindow : Window
     internal bool CanClose => exitRequested && running==null;
     private void OnClosed(object sender,WindowEventArgs e)
     {
-        closing=true;quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
+        closing=true;quotaTimer.Stop();quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
         if(current!=null)store.Save(current);
         if(running!=null){running.Status="중단됨";running.EndOpenWorkers("중단됨","앱이 종료됐습니다.");store.Save(running);}
         cancel?.Cancel();
@@ -292,6 +302,9 @@ public sealed partial class MainWindow : Window
         }
         if(!activityTimer.IsRunning)activityTimer.Start();
         bool stopping=cancel?.IsCancellationRequested==true;
+        var logo=stopping?null:SpeakerLogo(activity!.Speaker,"",activity.Speaker==running!.Worker);
+        if(LiveLogo.ContentTemplate!=logo)LiveLogo.ContentTemplate=logo;
+        LiveLogo.Visibility=ToVisibility(logo!=null);
         LiveStage.Text=stopping?"중지 처리 중":activity!.Stage;
         LiveDetail.Text=stopping?"실행을 정리하고 있습니다":activity!.Detail;
         var since=System.Diagnostics.Stopwatch.GetElapsedTime(activityReceived);

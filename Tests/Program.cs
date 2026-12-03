@@ -2,8 +2,12 @@ using LocalWorkbench.Core;
 using System.Text;
 using System.Text.Json;
 
-if(Environment.GetEnvironmentVariable("ORCHE_QUOTA_FIXTURE") is string quotaFixture &&
-    args.FirstOrDefault() is "--print" or "app-server"){await QuotaCases.Provider(args,quotaFixture);return;}
+if(Path.GetFileName(Environment.CurrentDirectory)=="quota" &&
+    args.FirstOrDefault() is "--help" or "usage" or "--print" or "app-server")
+{
+    await QuotaCases.Provider(args,Environment.GetEnvironmentVariable("ORCHE_QUOTA_FIXTURE")??Environment.CurrentDirectory);
+    return;
+}
 if(args.FirstOrDefault()=="acp" && Environment.GetEnvironmentVariable("ORCHE_STEER_TEST")!=null){await SteeringCases.Coordinator();return;}
 if(args.FirstOrDefault()=="app-server"){await MockAppServer.Serve();return;}
 if(args.FirstOrDefault() is "acp" or "exec")

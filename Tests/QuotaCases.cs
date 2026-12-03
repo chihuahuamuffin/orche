@@ -15,11 +15,18 @@ internal static class QuotaCases
         """;
     internal static async Task Provider(string[] args,string directory)
     {
-        string name=args[0]=="--print"?"gemini":"codex";
-        File.AppendAllText(Path.Combine(directory,name+".calls"),"1\n");
-        if(args[0]=="--print")
+        bool legacy=File.Exists(Path.Combine(directory,"legacy-agy"));
+        if(args[0]=="--help")
         {
-            if(!args.SequenceEqual(new[]{"--print","/usage","--output-format","json"}))throw new Exception("unexpected Antigravity request");
+            Console.Error.WriteLine(legacy?"Available commands: acp":"Available commands:\n  usage           Show account quota usage");
+            return;
+        }
+        string name=args[0]=="app-server"?"codex":"gemini";
+        File.AppendAllText(Path.Combine(directory,name+".calls"),"1\n");
+        if(name=="gemini")
+        {
+            string[] expected=legacy?["--print","/usage","--output-format","json"]:["usage","--json"];
+            if(!args.SequenceEqual(expected))throw new Exception("unexpected Antigravity request");
             Console.WriteLine(File.Exists(Path.Combine(directory,"fail-gemini"))?"{}":Gemini);return;
         }
         while(Console.ReadLine() is string line)
@@ -47,6 +54,9 @@ internal static class QuotaCases
             Environment.SetEnvironmentVariable(keys[0],dir);
             foreach(var key in keys.Skip(1))Environment.SetEnvironmentVariable(key,Environment.ProcessPath);
             var gemini=await AccountQuota.Read(QuotaProvider.Antigravity,dir,default);
+            File.WriteAllText(Path.Combine(dir,"legacy-agy"),"");
+            var olderGemini=await AccountQuota.Read(QuotaProvider.Antigravity,dir,default);
+            if(olderGemini.Groups.Length!=gemini.Groups.Length)throw new Exception("Legacy quota command lost model groups");
             var codex=await AccountQuota.Read(QuotaProvider.Codex,dir,default);
             using var store=new ConversationStore(dir);
             if(store.LoadQuota(QuotaProvider.Antigravity)!=null)throw new Exception("Unexpected quota before refresh");

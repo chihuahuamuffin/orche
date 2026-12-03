@@ -1,11 +1,12 @@
 using LocalWorkbench.Core;
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LocalWorkbench;
 
-public sealed record QuotaRow(string Initial,string Label,double Value,string Detail,Visibility LabelVisibility,string Marker)
+public sealed record QuotaRow(DataTemplate Logo,string Label,double Value,string Detail,Visibility LabelVisibility,string Marker)
 {
     public Visibility MarkerVisibility=>Marker.Length==0?Visibility.Collapsed:Visibility.Visible;
 }
@@ -15,16 +16,32 @@ public sealed partial class MainWindow
     private readonly Dictionary<QuotaProvider,QuotaSnapshot> quotaSnapshots=new();
     private readonly Dictionary<QuotaProvider,string> quotaErrors=new();
     private CancellationTokenSource? quotaRequest;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer quotaTimer;
+    private readonly TimeSpan quotaInterval=TimeSpan.FromMinutes(5);
+    private long? lastQuotaAttempt;
 
-    private async void RefreshQuotaClicked(object sender,RoutedEventArgs e)
+    private void ScheduleQuota()
+    {
+        quotaTimer.Stop();
+        if(closing || !Surface.IsLoaded || !AppWindow.IsVisible || quotaRequest!=null)return;
+        var delay=lastQuotaAttempt is long start ? quotaInterval-Stopwatch.GetElapsedTime(start) : TimeSpan.Zero;
+        if(delay<=TimeSpan.Zero){_=RefreshQuotas();return;}
+        quotaTimer.Interval=delay;
+        quotaTimer.Start();
+    }
+    private async void RefreshQuotaClicked(object sender,RoutedEventArgs e)=>await RefreshQuotas();
+    private async Task RefreshQuotas()
     {
         if(closing || quotaRequest!=null)return;
         using var request=new CancellationTokenSource();
         quotaRequest=request;
+        lastQuotaAttempt=Stopwatch.GetTimestamp();
+        quotaTimer.Stop();
         QuotaRefresh.IsEnabled=false;
         QuotaRefreshIcon.Visibility=Visibility.Collapsed;
         QuotaLoading.Visibility=Visibility.Visible;
         QuotaLoading.IsActive=true;
+        DrawQuota();
         try
         {
             await Task.WhenAll(RefreshQuota(QuotaProvider.Antigravity,request.Token),RefreshQuota(QuotaProvider.Codex,request.Token));
@@ -38,6 +55,8 @@ public sealed partial class MainWindow
                 QuotaRefreshIcon.Visibility=Visibility.Visible;
                 QuotaLoading.IsActive=false;
                 QuotaLoading.Visibility=Visibility.Collapsed;
+                DrawQuota();
+                ScheduleQuota();
             }
         }
     }
@@ -74,7 +93,7 @@ public sealed partial class MainWindow
     {
         "5h"=>"5시간","weekly"=>"주간","daily"=>"일간","primary"=>"기본","secondary"=>"추가","individual"=>"개인 지출 한도",_=>period
     };
-    private (QuotaRow Row,string Inline) QuotaDisplay(QuotaProvider provider,string model,string label,string initial)
+    private (QuotaRow Row,string Inline) QuotaDisplay(QuotaProvider provider,string model,string label)
     {
         var snapshot=quotaSnapshots.GetValueOrDefault(provider);
         var group=snapshot?.ForModel(provider,model);
@@ -84,14 +103,15 @@ public sealed partial class MainWindow
         string summary=remaining.HasValue?Percent(remaining.Value):"—";
         var detail=new List<string>{label+" 잔여량"};
         if(error!=null)detail.Add(error);
-        if(windows.Length==0)detail.Add(snapshot==null?"새로고침을 눌러 확인하세요.":"이 모델 그룹의 한도가 제공되지 않았습니다.");
+        if(windows.Length==0)detail.Add(snapshot==null?(quotaRequest==null?"조회된 잔여량이 없습니다.":"잔여량 조회 중…"):"이 모델 그룹의 한도가 제공되지 않았습니다.");
         foreach(var window in windows)
         {
             string reset=window.ResetsAt is {} t?$"{t.ToLocalTime():MM.dd HH:mm} 초기화":"초기화 시각 미제공";
             detail.Add($"{Period(window.Period)} {Percent(window.RemainingPercent)} · {reset}");
         }
         if(snapshot!=null)detail.Add($"마지막 조회 {snapshot.CheckedAt.ToLocalTime():MM.dd HH:mm}");
-        var row=new QuotaRow(initial,label+"  "+summary+(error==null?"":" !"),remaining??0,
+        var logo=(DataTemplate)Application.Current.Resources[provider==QuotaProvider.Codex?"OpenAILogo":"GeminiLogo"];
+        var row=new QuotaRow(logo,label+"  "+summary+(error==null?"":" !"),remaining??0,
             string.Join("\n",detail),Sidebar.Visibility,error!=null?"!":remaining.HasValue?"":"?");
         string inline=windows.Length==0?"—":string.Join(" · ",windows.Select(w=>Period(w.Period)+" "+Percent(w.RemainingPercent)));
         return (row,inline+(error==null?"":" !"));
@@ -99,15 +119,15 @@ public sealed partial class MainWindow
     private void DrawQuota()
     {
         var leader=current?.Coordinator;
-        var gemini=QuotaDisplay(QuotaProvider.Antigravity,"gemini","Gemini","G");
-        var codex=QuotaDisplay(QuotaProvider.Codex,"codex","Codex","C");
+        var gemini=QuotaDisplay(QuotaProvider.Antigravity,"gemini","Gemini");
+        var codex=QuotaDisplay(QuotaProvider.Codex,"codex","Codex");
         QuotaRow[] rows=[gemini.Row,codex.Row];
         if(QuotaRows.ItemsSource is not QuotaRow[] previous || !previous.SequenceEqual(rows))QuotaRows.ItemsSource=rows;
 
         var selected=leader==null || leader.Id.StartsWith("gemini",StringComparison.OrdinalIgnoreCase)
-            ?gemini:QuotaDisplay(QuotaProvider.Antigravity,leader.Id,leader.Name,"A");
+            ?gemini:QuotaDisplay(QuotaProvider.Antigravity,leader.Id,leader.Name);
         var worker=current?.Worker;
-        var selectedWorker=worker==null?codex:QuotaDisplay(QuotaProvider.Codex,worker.Id,"Codex","C");
+        var selectedWorker=worker==null?codex:QuotaDisplay(QuotaProvider.Codex,worker.Id,"Codex");
         LeaderName.Text=leader?.Label??"모델";
         LeaderQuota.Text=current==null?"":"  "+selected.Inline;
         RouteArrow.Text=current==null?"":"   →   ";

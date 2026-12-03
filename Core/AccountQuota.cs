@@ -34,7 +34,22 @@ public static class AccountQuota
             await api.Initialize();
             return ParseCodex(await api.Request("account/rateLimits/read",new {}));
         }
-        using var process=LocalCli.Start(LocalCli.Find(true),["--print","/usage","--output-format","json"],cwd);
+        string agy=LocalCli.Find(true);
+        // Older CLIs can interpret an unknown positional subcommand as a prompt.
+        // Probe local help before choosing the native command or their built-in slash command.
+        bool native;
+        using(var help=LocalCli.Start(agy,["--help"],cwd))
+        {
+            using var cancel=token.Register(()=>LocalCli.Stop(help));
+            help.StandardInput.Close();
+            var output=help.StandardOutput.ReadToEndAsync(token);
+            var error=help.StandardError.ReadToEndAsync(token);
+            await help.WaitForExitAsync(token);
+            string options=await output+"\n"+await error;
+            native=System.Text.RegularExpressions.Regex.IsMatch(options,@"(?m)^[ \t]+usage[ \t]+\S");
+        }
+        string[] args=native?["usage","--json"]:["--print","/usage","--output-format","json"];
+        using var process=LocalCli.Start(agy,args,cwd);
         using var stop=token.Register(()=>LocalCli.Stop(process));
         var stderr=LocalCli.ErrorTail(process);
         try

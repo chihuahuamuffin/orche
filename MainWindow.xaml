@@ -47,11 +47,6 @@
           </StackPanel>
         </StackPanel>
       </DataTemplate>
-      <Style x:Key="ReportAuthorMark" TargetType="Border">
-        <Setter Property="Width" Value="9"/><Setter Property="Height" Value="9"/>
-        <Setter Property="CornerRadius" Value="5"/><Setter Property="BorderThickness" Value="2"/>
-        <Setter Property="BorderBrush" Value="{ThemeResource StudioAccent}"/>
-      </Style>
       <Style x:Key="EvidenceLink" TargetType="Button" BasedOn="{StaticResource QuietButton}">
         <Setter Property="Foreground" Value="{ThemeResource StudioAccent}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
@@ -182,7 +177,7 @@
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <ItemsControl x:Name="QuotaRows" HorizontalContentAlignment="Stretch" AutomationProperties.Name="계정별 잔여량">
-              <ItemsControl.ItemTemplate><DataTemplate>
+              <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:QuotaRow">
                 <Grid Margin="0,1" MinHeight="30" Background="Transparent" ColumnSpacing="6"
                       ToolTipService.ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Detail}">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -190,7 +185,8 @@
                     <Ellipse Width="23" Height="23" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2"/>
                     <ProgressRing Width="25" Height="25" MinWidth="0" MinHeight="0" IsIndeterminate="False"
                                   Value="{Binding Value}" Foreground="{ThemeResource StudioAccent}" IsHitTestVisible="False"/>
-                    <TextBlock Text="{Binding Initial}" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ContentPresenter Content="{x:Bind Label}" ContentTemplate="{x:Bind Logo}" Width="15" Height="15"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                     <Border Visibility="{Binding MarkerVisibility}" Background="{ThemeResource StudioRail}" MinWidth="10" Height="13"
                             CornerRadius="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
                       <TextBlock Text="{Binding Marker}" FontSize="9" FontWeight="Bold" HorizontalAlignment="Center" Foreground="{ThemeResource StudioAccent}"/>
@@ -268,7 +264,10 @@
           <Grid x:Name="LiveActivityBar" Visibility="Collapsed" Padding="6,4" ColumnSpacing="9" RowSpacing="2">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <ProgressRing x:Name="LiveRing" Width="17" Height="17" IsActive="False" Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="요청 실행 중"/>
+            <Grid Width="24" Height="24" VerticalAlignment="Center">
+              <ProgressRing x:Name="LiveRing" Width="24" Height="24" MinWidth="0" MinHeight="0" IsActive="False" Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="요청 실행 중"/>
+              <ContentPresenter x:Name="LiveLogo" Content="모델" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+            </Grid>
             <TextBlock x:Name="LiveStage" Grid.Column="1" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
             <TextBlock x:Name="LiveTime" Grid.Column="2" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             <TextBlock x:Name="LiveDetail" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>

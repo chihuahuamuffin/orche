@@ -20,7 +20,7 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);Core/**;Tests/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <Content Include="Assets\Orche.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Orche.png;Assets\Gemini.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="LocalWorkbench.ico" Link="Assets\Orche.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.1.3" />

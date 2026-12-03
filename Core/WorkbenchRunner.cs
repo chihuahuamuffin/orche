@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace LocalWorkbench.Core;
 
-public sealed record RunActivity(string Stage, string Detail, long Started);
+public sealed record RunActivity(string Stage, string Detail, long Started, ModelChoice? Speaker=null);
 
 public sealed class WorkbenchRunner
 {
@@ -54,10 +54,11 @@ public sealed class WorkbenchRunner
         var worker = chat.Worker;
         string stage = "";
         long started = 0;
-        void Detail(string detail) => progress?.Invoke(new(stage, detail, started));
-        void Begin(string label, string detail)
+        ModelChoice? speaker=null;
+        void Detail(string detail) => progress?.Invoke(new(stage, detail, started,speaker));
+        void Begin(string label, string detail,ModelChoice model)
         {
-            stage = label; started = Stopwatch.GetTimestamp(); Detail(detail);
+            stage = label; speaker=model; started = Stopwatch.GetTimestamp(); Detail(detail);
         }
         if (chat.Messages.Count == 0)
         {
@@ -111,7 +112,7 @@ public sealed class WorkbenchRunner
         string step = coordinator.Name + " 연결";
         try
         {
-            Begin(coordinator.Name + " · 연결 중", "지휘 세션을 여는 중");
+            Begin(coordinator.Name + " · 연결 중", "지휘 세션을 여는 중",coordinator);
             var cwd = Path.Combine(stateDirectory, "coordinator", chat.Id); Directory.CreateDirectory(cwd);
             using var neon = new NeonClient(cwd);
             using var stopCoordinator = ct.Register(neon.Stop);
@@ -187,7 +188,7 @@ public sealed class WorkbenchRunner
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                chat.Status = coordinator.Name + " 판단 중"; Begin(chat.Status, workers == 0 ? "지휘 모델 응답 대기" : "작업 보고 전달"); Save();
+                chat.Status = coordinator.Name + " 판단 중"; Begin(chat.Status, workers == 0 ? "지휘 모델 응답 대기" : "작업 보고 전달",coordinator); Save();
                 AcceptInput();
                 long planningRevision = control.Revision;
                 var deferred = deferredDirections.Count == 0 ? "" : "\n활성 턴에 전달하지 못한 다음 지시의 처리 여부를 판단하세요:\n" + string.Join("\n", deferredDirections);
@@ -380,7 +381,7 @@ public sealed class WorkbenchRunner
                             if (jobs[i].Action == "review" && ledger.Criteria.Length > 0)
                                 briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. command는 정확한 명령을 프로젝트 루트에서 실행하세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
                         }
-                        Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기");
+                        Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기",worker);
                         await foreach (var ev in WorkerBatch.Execute(jobs, briefs, chat.Project, worker, AllFiles(), control, ct))
                         {
                             ct.ThrowIfCancellationRequested();
