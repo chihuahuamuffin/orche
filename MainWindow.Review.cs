@@ -50,11 +50,12 @@ public sealed partial class MainWindow
         var stacked=available>0 && available<340;
         Grid.SetRow(ComposeActions,stacked?1:0);
         Grid.SetColumn(ComposeActions,stacked?0:1);
-        ToolTipService.SetToolTip(ModelButton,current==null?"지휘 및 작업 모델 선택":"지휘 · "+current.Coordinator.Name+"\n작업·검증 · "+current.Worker.Name);
+        ToolTipService.SetToolTip(ModelButton,(current==null?"지휘 및 작업 모델 선택":"지휘 · "+current.Coordinator.Name+"\n작업·검증 · "+current.Worker.Name)+"\n모델 선택 · Ctrl+Shift+M");
     }
     private void ToolbarSizeChanged(object sender,SizeChangedEventArgs e)
     {if(ready)UpdateModelButton(e.NewSize.Width);}
-    private void ToggleSidebar(object sender,RoutedEventArgs e)
+    private void ToggleSidebar(object sender,RoutedEventArgs e)=>ToggleSidebar();
+    private void ToggleSidebar()
     {
         bool opening=Sidebar.Visibility!=Visibility.Visible;
         if(detailsOpen && WorkspaceGrid.ActualWidth>=1020)reviewNav=opening;
@@ -65,7 +66,8 @@ public sealed partial class MainWindow
         }
         LayoutPanels();
     }
-    private void ToggleDetails(object sender,RoutedEventArgs e)
+    private void ToggleDetails(object sender,RoutedEventArgs e)=>ToggleDetails();
+    private void ToggleDetails()
     {
         detailsOpen=!detailsOpen;reviewNav=false;LayoutPanels();if(detailsOpen)DrawDetails();
     }

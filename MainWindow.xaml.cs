@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
         Composer.LostFocus+=(_,_)=>{composingText=false;enterCommittedComposition=false;};
         Composer.PreviewKeyDown+=ComposerEnter;
         Composer.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler(InputKey),true);
+        Surface.PreviewKeyDown+=WindowShortcut;
         Closed+=OnClosed;
         ready=true;
         Surface.Loaded+=(_,_)=>LayoutPanels();
@@ -298,8 +299,8 @@ public sealed partial class MainWindow : Window
         var toggle=(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)sender;
         toggle.Content=toggle.IsChecked==true?"파일 수정 허용":"파일 읽기 전용";
         ToolTipService.SetToolTip(toggle,toggle.IsChecked==true
-            ?"작업 모델이 프로젝트 파일을 수정할 수 있습니다. 조사와 검증은 읽기 전용으로 실행합니다."
-            :"이 설정에서는 작업 모델이 프로젝트 파일을 읽을 수만 있습니다.");
+            ?"작업 모델이 프로젝트 파일을 수정할 수 있습니다. 조사와 검증은 읽기 전용으로 실행합니다.\n권한 선택 · Ctrl+Shift+A"
+            :"이 설정에서는 작업 모델이 프로젝트 파일을 읽을 수만 있습니다.\n권한 선택 · Ctrl+Shift+A");
     }
     private async void PickFiles(object sender,RoutedEventArgs e)
     {
