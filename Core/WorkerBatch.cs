@@ -22,6 +22,12 @@ public sealed class WorkerRun : INotifyPropertyChanged
     internal string? ReviewProject { get; set; }
     public bool GitWorktree { get; set; }
     public bool Optional { get; init; }
+    public bool Moonshot { get; init; }
+    internal string? PlannedEffort { get; init; }
+    public ModelChoice? AssignedModel { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string DisplayTitle => string.Join(" · ", new[]{Title, Moonshot ? "문샷" : null,
+        AssignedModel == null ? null : AssignedModel.Effort?.Name ?? "기본값"}.OfType<string>());
     public bool RequiresSelection { get; set; }
     public bool Adopted { get; set; }
     public string? MergeStatus { get; set; }
@@ -82,7 +88,7 @@ internal static class WorkerBatch
 
     // Producers own independent CLI processes. Only the consumer updates the chat, SQLite and the UI.
     internal static async IAsyncEnumerable<WorkerEvent> Execute(WorkerRun[] jobs,string[] briefs,
-        string project,ModelChoice model,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct)
+        string project,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct)
     {
         using var group=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var channel=Channel.CreateUnbounded<WorkerEvent>(new(){SingleReader=true});
@@ -97,7 +103,8 @@ internal static class WorkerBatch
                 await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)));
                 control.Active[job.Id]=turn;
                 WorkerAnswer answer;
-                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,model,files,group.Token,job.ReviewProject);}
+                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,
+                    job.AssignedModel ?? throw new InvalidOperationException("작업 모델이 지정되지 않았습니다."),files,group.Token,job.ReviewProject);}
                 finally{control.Active.TryRemove(job.Id,out _);}
                 Send(new(index,Answer:answer));
             }

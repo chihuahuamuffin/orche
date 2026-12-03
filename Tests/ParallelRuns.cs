@@ -18,6 +18,11 @@ internal static class ParallelRuns
         {
             var prompt=await Console.In.ReadToEndAsync();
             var name=prompt.Split('\n')[0].Trim();
+            if(Scenario=="single-hard" && name=="one")
+            {
+                Emit(new {type="item.completed",item=new {type="agent_message",text="one verified result"}});
+                return;
+            }
             if(name is "integrate-proposals" or "check-integrated")
             {
                 Require(Environment.CurrentDirectory==State,"integration must run in the real workspace");
@@ -61,6 +66,7 @@ internal static class ParallelRuns
             if(name=="beta" && Scenario=="partial"){Emit(new {type="turn.failed",error=new {message="beta failure"}});return;}
             if(name=="gamma")await Task.Delay(350);
             string report="evidence-"+name;
+            if(RoutingCases.Mixed && name=="beta")report=JsonSerializer.Serialize(new {report,checks=new[]{new {criterion="check",status="pass",evidence="read"}}});
             if(Scenario=="conflict")report=JsonSerializer.Serialize(new {report,checks=new[]{new {criterion="shared",status=name=="alpha"?"fail":"pass",evidence=name}}});
             Emit(new {type="item.completed",item=new {type="agent_message",text=report}});
             Emit(new {type="turn.completed"});
@@ -72,6 +78,7 @@ internal static class ParallelRuns
         while(await Console.In.ReadLineAsync() is string line)
         {
             var req=JsonNode.Parse(line)!;
+            if(RoutingCases.AnswerRuleExtraction(req))continue;
             var id=(int)req["id"]!;
             if(Scenario=="default-reset")
             {
@@ -111,6 +118,14 @@ internal static class ParallelRuns
                 }
                 else if(Scenario=="resume-apply" && turn==2)decision=new {action="review",report="통합 검증",task="check-integrated"};
                 else if(Scenario=="resume-apply")decision=new {action="finish",report="재개한 수정안을 검증했습니다."};
+                else if(Scenario=="single-hard")
+                    decision=turn==1?(object)new {action="inspect",task="one",report="하나의 가설 추적",effort="xhigh"}:new{action="finish",report="단일 조사 완료"};
+                else if(turn==1 && RoutingCases.Mixed)
+                {
+                    Require(incoming.Contains("이번 작업 모델의 지원 추론 강도: "+string.Join(", ",RoutingCases.Levels())),"missing first-plan capabilities");
+                    decision=new {action="parallel",report="분담 계획",tasks=Names.Select(n=>new {title=n,task=n,
+                        action=n=="beta"?"review":"inspect",effort=n=="alpha"?"low":n=="beta"?"medium":"xhigh",moonshot=n=="gamma"})};
+                }
                 else if(turn==1)
                     decision=new {action="parallel",report="분담 계획",criteria=EditScenario?new[]{new{id="files",kind="review",method="세 파일의 실제 내용 검사"}}:null,tasks=Names.Select((n,i)=>new {title=n,task=n,
                         action=Scenario is "overlap" or "readonly" || EditScenario?"edit":Scenario=="conflict"?"review":"inspect",
@@ -144,12 +159,14 @@ internal static class ParallelRuns
         try
         {
             Environment.SetEnvironmentVariable(keys[0],exe);Environment.SetEnvironmentVariable(keys[1],exe);
-            foreach(string scenario in new[]{"success","efforts","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
+            foreach(string scenario in new[]{"success","efforts","single-hard","auto-route","pinned-route","provider-route","freeform-route","retired-rule","correct-all","no-ultra","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
             {
                 var dir=Directory.CreateDirectory(Path.Combine(root,scenario)).FullName;
                 Environment.SetEnvironmentVariable(keys[2],scenario);Environment.SetEnvironmentVariable(keys[3],dir);
                 using var store=new ConversationStore(Path.Combine(dir,"state"));
                 var chat=new Conversation{Project=dir};
+                if(scenario=="pinned-route")chat.Worker=chat.Worker with {Effort=new("medium","Medium")};
+                if(scenario=="provider-route")chat.UseProviderWorkerDefault=true;
                 if(scenario=="efforts")
                 {
                     chat.Coordinator=chat.Coordinator with {Effort=new("medium","Medium")};
@@ -166,10 +183,25 @@ internal static class ParallelRuns
                     partialVisible|=rows.Any(w=>w.Status=="완료") && rows.Any(w=>w.Status=="실행 중");
                     if(scenario=="cancel" && rows.All(w=>w.SessionId!=null))token.Cancel();
                 }
-                await new WorkbenchRunner().Run(chat,"통합 테스트",[],scenario!="readonly",store.DirectoryPath,Save,token.Token);
+                string prompt=scenario switch {
+                    "freeform-route"=>"원인을 비교하고 마지막 검토 단계에서만 최고 단계인 울트라를 쓰도록 부탁할게",
+                    "retired-rule"=>"아래는 폐기한 설정이니 적용하지 마.\n리뷰는 울트라로.\n현재 작업은 알아서 판단해.",
+                    "correct-all"=>"리뷰는 울트라로. 아니다, 모두 low로.",
+                    _=>RoutingCases.Mixed?"원인을 비교해. 리뷰는 울트라로":"통합 테스트"};
+                await new WorkbenchRunner().Run(chat,prompt,[],scenario!="readonly",store.DirectoryPath,Save,token.Token);
                 var saved=store.Load().Single();
                 var children=saved.Messages.SingleOrDefault(m=>m.Workers!=null)?.Workers??[];
-                string expected=scenario is "success" or "efforts" or "edits"?"완료":scenario=="cancel"?"중지됨":"미해결";
+                if(scenario=="single-hard")
+                {
+                    Require(saved.Status=="완료" && children.Length==0 && saved.Messages.Single(m=>m.WorkerId!=null).Model?.Effort?.Id=="xhigh","single worker did not get selected effort");
+                    Console.WriteLine("PASS single hard investigation uses one xhigh worker");continue;
+                }
+                if(scenario=="no-ultra")
+                {
+                    Require(saved.Messages.Last().Text.Contains("ultra") && children.Length==0 && !Directory.EnumerateFiles(dir,"*.started").Any(),"unsupported user effort must not dispatch");
+                    Console.WriteLine("PASS unsupported explicit review effort is reported before launch");continue;
+                }
+                string expected=RoutingCases.Mixed || scenario is "success" or "efforts" or "edits"?"완료":scenario=="cancel"?"중지됨":"미해결";
                 Require(saved.Status==expected,$"{scenario}: {saved.Status} {saved.Messages.Last().Text}");
                 if(scenario is "readonly" or "overlap")
                     Require(children.Length==0 && !Directory.EnumerateFiles(dir,"*.started").Any(),"invalid group launched");
@@ -186,6 +218,14 @@ internal static class ParallelRuns
                     saved.Coordinator=ModelChoice.DefaultCoordinator;saved.RestoreCoordinatorDefault=true;
                     await new WorkbenchRunner().Run(saved,"기본값으로 계속",[],false,store.DirectoryPath,store.Save,token.Token);
                     Require(saved.Status=="완료" && !saved.RestoreCoordinatorDefault,"failed to restore provider default");
+                }
+                if(RoutingCases.Mixed)
+                {
+                    string reviewEffort=scenario switch {"retired-rule"=>"medium","correct-all"=>"low",_=>"ultra"};
+                    Require(children.Single(j=>j.Title=="beta").AssignedModel?.Effort?.Id==reviewEffort &&
+                        children.Single(j=>j.Title=="gamma") is { Moonshot:true, Optional:true } &&
+                        saved.Messages.Any(m=>m.WorkerTitle=="문샷 · gamma") &&
+                        saved.Messages.Any(m=>m.IsReviewReport && m.Model?.Effort?.Id==reviewEffort),"routing metadata not preserved");
                 }
                 if(scenario=="merge-conflict")Require(children.Count(j=>j.MergeStatus=="applied")==2 && children.Single(j=>j.Title=="gamma").MergeStatus=="conflict" && File.ReadAllText(Path.Combine(dir,"gamma.txt"))=="user-edit","partial merge lost");
                 if(scenario=="resume-edits")

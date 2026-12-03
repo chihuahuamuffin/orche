@@ -145,7 +145,7 @@ public sealed partial class MainWindow
         LeaderEffort.Text=leader==null?"":" · "+(leader.Effort?.Name??"기본값");
         RouteArrow.Text=current==null?"":"   →   ";
         WorkerName.Text=worker?.Name??"";
-        WorkerEffort.Text=worker==null?"":" · "+(worker.Effort?.Name??"기본값");
+        WorkerEffort.Text=worker==null?"":" · "+(worker.Effort?.Name??(current!.UseProviderWorkerDefault?"기본값":"자동"));
         string detail=current==null?"지휘 및 작업 모델 선택":$"{leader!.Label}\n{selected.Detail}\n\n{worker!.Label}\n{selectedWorker.Detail}";
         if(AutomationProperties.GetHelpText(ModelButton)!=detail)
         {

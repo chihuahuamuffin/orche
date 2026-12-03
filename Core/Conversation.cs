@@ -19,6 +19,7 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public WorkerRun[]? Workers { get; init; }
     public string? WorkerId { get; init; }
     public string? WorkerTitle { get; init; }
+    public WorkerEffortRule[]? EffortRules { get; set; }
     public string? BatchId { get; init; }
     public RunLedger? Run { get; set; }
     public string? InputId { get; set; }
@@ -62,6 +63,7 @@ public sealed class Conversation
     public bool RestoreCoordinatorDefault { get; set; }
     public ModelChoice Coordinator { get; set; } = ModelChoice.DefaultCoordinator;
     public ModelChoice Worker { get; set; } = ModelChoice.DefaultWorker;
+    public bool UseProviderWorkerDefault { get; set; }
     public List<ChatLine> Messages { get; set; } = [];
     public List<Attachment> DraftFiles { get; set; } = [];
     public string Draft { get; set; } = "";

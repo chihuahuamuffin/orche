@@ -8,14 +8,16 @@ public sealed record RunActivity(string Stage, string Detail, long Started, Mode
 public sealed class WorkbenchRunner
 {
     private const int MaxWorkers = 24;
-    private sealed record PlannedTask(string Title, string Action, string Task, string[]? Paths, bool Optional = false);
-    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null);
+    private sealed record PlannedTask(string Title, string Action, string Task, string[]? Paths, bool Optional = false, string? Effort = null, bool Moonshot = false);
+    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false);
     private static string Phase(string action) => action switch { "edit" => "구현", "review" => "검증", _ => "조사" };
     private static WorkerRun[] Jobs(Decision d) => d.Action switch
     {
-        "parallel" => d.Tasks!.Select(t => new WorkerRun { Title = t.Title.Trim(), Action = t.Action, Task = t.Task, Paths = t.Paths, Optional = t.Optional }).ToArray(),
+        "parallel" => d.Tasks!.Select(t => new WorkerRun { Title = t.Title.Trim(), Action = t.Action, Task = t.Task, Paths = t.Paths,
+            Optional = t.Optional || t.Moonshot, Moonshot = t.Moonshot, PlannedEffort = t.Effort }).ToArray(),
         "integrate" => [new WorkerRun { Title = "수정안 통합", Action = "edit", Task = d.Task! }],
-        "inspect" or "review" or "edit" => [new WorkerRun { Title = d.Title?.Trim() ?? Phase(d.Action), Action = d.Action, Task = d.Task!, Paths = d.Paths }],
+        "inspect" or "review" or "edit" => [new WorkerRun { Title = d.Title?.Trim() ?? Phase(d.Action), Action = d.Action, Task = d.Task!, Paths = d.Paths,
+            Optional = d.Moonshot, Moonshot = d.Moonshot, PlannedEffort = d.Effort }],
         _ => []
     };
     private static readonly JsonSerializerOptions IgnoreCase = new() { PropertyNameCaseInsensitive = true };
@@ -25,6 +27,9 @@ public sealed class WorkbenchRunner
         매 턴 오직 JSON 객체 하나로 답하세요. 마크다운이나 JSON 밖의 설명은 출력하지 마세요.
         {"action":"reply|inspect|edit|review|parallel|finish|blocked","report":"사용자가 중앙 대화에서 읽을 한국어 답변","task":"위임할 때 작업자가 수행할 구체적 지시"}
         서로 독립적인 가설·검토 관점·산출물이 있으면 사용자가 따로 지시하지 않아도 직접 분해해 parallel로 동시에 위임하세요. 단순 질문과 한 가지 작업은 기존 방식을 쓰세요.
+        단일 위임은 결정의 effort, 병렬은 tasks 각 항목의 effort에 작업 모델이 지원하는 강도 ID를 넣으세요. 단순 조회·좁은 수정은 low나 medium, 분리하기 어려운 난제는 한 워커의 high·xhigh·ultra 등 필요한 강도를 고르세요. 어려움만으로 세션을 늘리지 마세요.
+        사용자의 명시적 강도·역할·병렬화 지시를 우선하세요. 사용자가 워커의 추론 강도를 별도로 지정하면 결정에 hasEffortInstruction:true를 넣으세요. 코드 리뷰는 변경 전이라도 review입니다. 특정 작업을 이름으로 지정했다면 그 이름을 title에 그대로 쓰세요.
+        주 접근이 정체되거나 관례 밖의 가설을 독립적으로 검증할 가치가 있으면 스스로 문샷 워커를 배정하세요. moonshot:true, action:inspect를 우선하고 요청 범위의 대안 구현만 edit을 쓰세요. task에는 기존 접근과 다른 가설, 시험 방법, 무엇이 나오면 중단할지 넣으세요. 검증된 발견은 진행 중인 메인 워커 또는 다음 지시에 전달하고 최종 보고에서 채택 여부를 설명하세요.
         병렬 결정 형식: {"action":"parallel","report":"목표와 분담 이유","tasks":[{"title":"짧고 고유한 역할명","action":"inspect","task":"대상, 완료 기준, 보고할 근거"}]}
         한 묶음에 서로 독립적인 2~9개 작업을 배정하세요. 선행 결과에 의존하는 작업은 다음 묶음에 맡기세요. 주 구현 작업과 독립 읽기 조사는 병렬로 배정할 수 있습니다. 최종 검증은 적용 후 별도 세션으로 맡기세요. 여러 edit을 함께 실행할 때 각각의 paths에 서로 겹치지 않는 담당 파일의 프로젝트 상대 경로를 넣으세요.
         병렬 edit은 세션별 별도 폴더에서 수정안을 작성합니다. staged에 결과가 있으면 {"action":"integrate","report":"통합 계획","task":"반영할 범위와 검증 조건"}으로 실제 프로젝트에 통합한 뒤 독립 review를 맡기세요.
@@ -116,10 +121,14 @@ public sealed class WorkbenchRunner
             var cwd = Path.Combine(stateDirectory, "coordinator", chat.Id); Directory.CreateDirectory(cwd);
             using var neon = new NeonClient(cwd);
             using var stopCoordinator = ct.Register(neon.Stop);
-            await neon.Connect(cwd, chat.NeonSession, coordinator, chat.RestoreCoordinatorDefault, ct);
+            var catalog = ModelCatalog.Load(false, stateDirectory, ct);
+            await Task.WhenAll(catalog, neon.Connect(cwd, chat.NeonSession, coordinator, chat.RestoreCoordinatorDefault, ct));
             chat.RestoreCoordinatorDefault = false;
             chat.NeonSession = neon.SessionId; changed(chat);
             var instructions = Contract + "\n선택된 지휘 모델: " + coordinator.Name + " / 작업 모델: " + worker.Name;
+            instructions += "\n작업 추론 강도 설정: " + (worker.Effort?.Name ?? (chat.UseProviderWorkerDefault ? "공급자 기본값" : "작업마다 지휘 모델이 자동 선택"));
+            var routing = new WorkerRouting(worker, chat.UseProviderWorkerDefault, await catalog);
+            instructions += "\n이번 작업 모델의 지원 추론 강도: " + routing.Options;
             string next = instructions + "\n새 사용자 요청:\n" + message + "\n대상 프로젝트: " + chat.Project +
                 "\n작업 공간 수정 허용: " + allowWrite;
             if (previousProject != null && !StringComparer.OrdinalIgnoreCase.Equals(previousProject,chat.Project))
@@ -157,12 +166,16 @@ public sealed class WorkbenchRunner
                 var fresh = AcceptInput();
                 if (!activeDecisionPending && fresh.Length == 0) return;
                 activeDecisionPending = true;
-                var active = control.Active.Where(kv => kv.Value.Active).Select(kv => new { id = kv.Key, title = jobs.First(j => j.Id == kv.Key).Title, turn = kv.Value.TurnId }).ToArray();
+                var active = control.Active.Where(kv => kv.Value.Active).Select(kv =>
+                {
+                    var job = jobs.First(j => j.Id == kv.Key);
+                    return new { id = kv.Key, title = job.Title, job.Moonshot, effort = job.AssignedModel?.Effort?.Id, turn = kv.Value.TurnId };
+                }).ToArray();
                 if (active.Length == 0) return;
                 long version = control.Revision;
                 var note = string.Join("\n", observations);
                 var prompt = "ORCHE_ACTIVE_TURNS\n지금은 실행 중 조정 단계입니다. 사용자 추가 지시는 목표를 바꿀 수 있고 워커의 보고는 판단 자료입니다. " +
-                    "활성 워커가 아직 수행 중이면 필요한 발견이나 사용자 지시를 정확한 워커에게 즉시 보내세요. " +
+                    "활성 워커가 아직 수행 중이면 검증된 문샷 발견이나 사용자 지시를 정확한 워커에게 즉시 보내세요. 추론 강도는 새 워커 시작 시 적용되므로 이미 실행 중인 턴의 강도를 바꿨다고 하지 마세요. " +
                     """JSON 형식은 {"action":"steer","workerId":"활성 id","message":"해당 워커에게 보낼 구체적 지시","report":"사용자에게 보일 이유"} 또는 {"action":"continue"} 입니다.""" +
                     "\n기존 목표: " + (ledger?.Goal ?? message) + Context() + "\n워커 보고:\n" + note + "\n활성 대상:\n" + JsonSerializer.Serialize(active);
                 var rawAction = await neon.Prompt(prompt, AllFiles(), ct);
@@ -214,7 +227,24 @@ public sealed class WorkbenchRunner
                         else if (integrates && !allowWrite) invalid = "읽기 전용입니다.";
                         else if (disposition && (d.ProposalIds == null || selected.Any(j => !j.Optional && !j.RequiresSelection || j.Adopted))) invalid = "선택 사항 또는 추가 지시로 재판단하는 미채택 수정안만 보류할 수 있습니다.";
                     }
-                    else if (jobs.Length > 0) invalid = WorkerBatch.Validate(jobs, chat.Project, allowWrite);
+                    else if (jobs.Length > 0)
+                    {
+                        invalid = WorkerBatch.Validate(jobs, chat.Project, allowWrite);
+                        if (invalid == null)
+                        {
+                            var inputs = chat.Messages.Where(m => m.Author == "나" && (ReferenceEquals(m, request) ||
+                                ledger != null && m.RunId == ledger.Id || m.InputId != null && userUpdates.Any(u => u.Id == m.InputId))).ToArray();
+                            foreach (var input in inputs)
+                            {
+                                if (input.EffortRules != null) continue;
+                                input.EffortRules = await routing.ReadInstructions(input.Text, d.HasEffortInstruction, neon, ct);
+                                Save();
+                            }
+                            if (control.HasInput || control.Revision != planningRevision) continue;
+                            foreach (var job in jobs)
+                                if ((invalid = routing.Assign(job, inputs)) != null) break;
+                        }
+                    }
                     if (d.Action == "supersede" && (ledger == null || d.ProposalIds is not { Length: 2 } pair ||
                         !pending.Any(j => j.Id == pair[0] && j.MergeStatus == "conflict") ||
                         !chat.Messages.SelectMany(m => m.Workers ?? []).Concat(ledger.Attempts).Any(j => j.Id == pair[1] && ledger.Proposals.Contains(j.Id) && j.MergeStatus == "applied" &&
@@ -289,6 +319,8 @@ public sealed class WorkbenchRunner
                     request.Run = ledger;
                 }
                 request.RunId = ledger.Id;
+                foreach (var input in chat.Messages.Where(m => m.RunId == null && m.InputId != null && userUpdates.Any(u => u.Id == m.InputId)))
+                    input.RunId = ledger.Id;
                 if (ledger.Criteria.Length == 0 && decision.Criteria != null) ledger.Criteria = decision.Criteria;
                 if (decision.Action == "supersede")
                 {
@@ -311,7 +343,8 @@ public sealed class WorkbenchRunner
                 if(review && ledger.Criteria.Length>0)reviewWatch ??= new ProjectReviewWatch(chat.Project,stateDirectory);
                 string? reviewContents=review && ledger.Criteria.Length>0 ? await workspace.Fingerprint(ct,reviewPaths) : null;
                 string? reviewedState=reviewContents==null ? null : reviewWatch!.Stamp(reviewContents);
-                step = integrates ? "수정안 통합" : parallel ? $"{worker.Name} · {jobs.Length}개 세션" : worker.Name + " · " + Phase(jobs[0].Action);
+                step = integrates ? "수정안 통합" : parallel ? $"{worker.Name} · {jobs.Length}개 세션" :
+                    jobs[0].AssignedModel!.Label + " · " + (jobs[0].Moonshot ? "문샷 · " : "") + Phase(jobs[0].Action);
                 if (!Directory.Exists(chat.Project)) throw new DirectoryNotFoundException(chat.Project);
                 if (writes || integrates)
                 {
@@ -387,7 +420,7 @@ public sealed class WorkbenchRunner
                                 briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. command는 정확한 명령을 프로젝트 루트에서 실행하세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
                         }
                         Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기",worker);
-                        await foreach (var ev in WorkerBatch.Execute(jobs, briefs, chat.Project, worker, AllFiles(), control, ct))
+                        await foreach (var ev in WorkerBatch.Execute(jobs, briefs, chat.Project, AllFiles(), control, ct))
                         {
                             ct.ThrowIfCancellationRequested();
                             if (ev.Wake) { await ConsiderActive(jobs); continue; }
@@ -404,7 +437,7 @@ public sealed class WorkbenchRunner
                                 await workspace.Seal(job, ct);
                                 job.MergeStatus = "pending"; ledger.Proposals.Add(job.Id); Save();
                                 if (planningRevision != control.Revision) job.RequiresSelection = true;
-                                else if (!parallel) { job.Adopted = true; Save(); await Apply(job); }
+                                else if (!parallel && !job.Optional) { job.Adopted = true; Save(); await Apply(job); }
                             }
                             if (success && job.Action == "review" && evidence.Checks is { Length: > 0 } && reviewedState != null)
                             {
@@ -418,19 +451,19 @@ public sealed class WorkbenchRunner
                             if (success && (job.Action != "review" || evidence.Checks is { Length: > 0 })) ledger.Failures.Remove(retryKey); else if (!job.Optional) ledger.Failures.Add(retryKey);
                             job.Status = success ? "완료" : "실패";
                             job.Detail = job.MergeStatus switch { "applied" => "프로젝트 파일 반영 확인", "pending" => "수정안 준비 · 통합 대기", "conflict" => job.Detail, _ => success ? "보고 도착" : report };
-                            var line = new ChatLine(Phase(job.Action) + " · " + worker.Name, success ? "작업 보고" : "작업 실패", report,
+                            var line = new ChatLine(Phase(job.Action) + " · " + job.AssignedModel!.Label, success ? "작업 보고" : "작업 실패", report,
                                 job.SessionId, Assignment: job.Task)
                             {
-                                Model = worker,
+                                Model = job.AssignedModel,
                                 WorkAction = job.Action,
                                 WorkerId = job.Id,
-                                WorkerTitle = parallel || decision.Title != null ? job.Title : null,
+                                WorkerTitle = job.Moonshot ? "문샷 · " + job.Title : parallel || decision.Title != null ? job.Title : null,
                                 BatchId = batchId,
                                 Checks = evidence.Checks,
                                 RunId = ledger.Id
                             };
                             reports.Add(line); chat.Messages.Add(line); Save();
-                            if (parallel && reports.Count < jobs.Length) { observations.Add(job.Title + " · " + report); activeDecisionPending = true; await ConsiderActive(jobs); }
+                            if (parallel && reports.Count < jobs.Length) { observations.Add(job.DisplayTitle + " · " + report); activeDecisionPending = true; await ConsiderActive(jobs); }
                         }
                     }
                     finally { foreach (var j in jobs.Where(j => j.WorkingDirectory != null)) await workspace.Release(j); }
@@ -488,6 +521,7 @@ public sealed class WorkbenchRunner
     private static string WorkerBrief(WorkerRun job, ChangeSet? changes, HashSet<string> unresolved)
     {
         var brief = job.Task + "\n작업을 직접 수행한 뒤 사용자에게 한국어로 근거와 결과, 남은 문제가 있으면 그것을 간결히 보고하세요. 다른 에이전트에게 재위임하지 마세요.";
+        if (job.Moonshot) brief += "\n문샷 워커입니다. 주 접근과 다른 가설을 독립적으로 시험하고 재현 근거, 한계 및 메인 워커가 활용할 수 있는 발견을 보고하세요.";
         if (job.Action=="edit" && job.Paths is { Length: > 0 }) brief += "\n담당 경로만 수정하세요: " + string.Join(", ", job.Paths) + ". 다른 파일 수정이 필요하면 보고하세요.";
         if (job.Action=="review" && job.Paths is { Length: > 0 }) brief += "\n검증 입력 파일: " + string.Join(", ", job.Paths);
         bool review = job.Action == "review";

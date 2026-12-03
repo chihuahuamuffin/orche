@@ -56,6 +56,7 @@ internal static class CompletionCases
             while (await Console.In.ReadLineAsync() is string line)
             {
                 var req = JsonNode.Parse(line)!;
+                if (RoutingCases.AnswerRuleExtraction(req)) continue;
                 object result = new { sessionId = "coordinator", configOptions = new[] { new { id = "model", currentValue = ModelChoice.DefaultCoordinator.Id } } };
                 if ((string?)req["method"] == "initialize") result = new { agentCapabilities = new { loadSession = true } };
                 if ((string?)req["method"] == "session/prompt")

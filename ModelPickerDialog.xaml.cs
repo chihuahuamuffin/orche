@@ -9,19 +9,22 @@ public sealed partial class ModelPickerDialog : ContentDialog
     private sealed class RolePicker
     {
         private static readonly EffortChoice providerDefault=new("","기본값");
+        private static readonly EffortChoice automatic=new("orche:auto","자동");
         private readonly ComboBox model,effort;
         private readonly Action changed;
+        private readonly bool isWorker;
         private ModelChoice draftModel;
         private readonly Dictionary<string,EffortChoice?> draftLevels=new(StringComparer.Ordinal);
         private bool filling;
         public ModelList? Catalog { get; private set; }
         public ModelChoice? Selection => model.SelectedItem is ModelChoice m && effort.SelectedItem is EffortChoice e
-            ? m with { Effort=e.Id.Length==0?null:e } : null;
+            ? m with { Effort=e==automatic || e==providerDefault?null:e } : null;
+        public bool UsesProviderDefault => Equals(effort.SelectedItem,providerDefault);
 
-        public RolePicker(ComboBox model,ComboBox effort,ModelChoice original,Action changed)
+        public RolePicker(ComboBox model,ComboBox effort,ModelChoice original,Action changed,bool isWorker=false,bool useProviderDefault=false)
         {
-            this.model=model;this.effort=effort;this.changed=changed;
-            draftModel=original;draftLevels[original.Id]=original.Effort;
+            this.model=model;this.effort=effort;this.changed=changed;this.isWorker=isWorker;
+            draftModel=original;draftLevels[original.Id]=original.Effort ?? (useProviderDefault?providerDefault:null);
             model.SelectionChanged+=(_,_)=>{
                 if(filling || model.SelectedItem is not ModelChoice next)return;
                 draftModel=next;
@@ -55,9 +58,10 @@ public sealed partial class ModelPickerDialog : ContentDialog
             EffortChoice[]? levels=null;
             if(selected!=null)Catalog?.Levels.TryGetValue(selected.Id,out levels);
             var choices=new List<EffortChoice>{providerDefault};
+            if(isWorker)choices.Insert(0,automatic);
             if(levels!=null)choices.AddRange(levels);
-            else if(previous is {Id.Length:>0})choices.Add(previous);
-            var match=previous==null?providerDefault:choices.FirstOrDefault(item=>item.Id==previous.Id);
+            else if(previous is {Id.Length:>0} && previous!=automatic)choices.Add(previous);
+            var match=previous==null?choices[0]:choices.FirstOrDefault(item=>item.Id==previous.Id);
             effort.PlaceholderText="다시 선택";
             effort.ItemsSource=choices;
             effort.SelectedItem=match;
@@ -73,6 +77,7 @@ public sealed partial class ModelPickerDialog : ContentDialog
     public ModelList? WorkerCatalog=>worker.Catalog;
     public ModelChoice? SelectedCoordinator=>coordinator.Selection;
     public ModelChoice? SelectedWorker=>worker.Selection;
+    public bool UseProviderWorkerDefault=>worker.UsesProviderDefault;
 
     public ModelPickerDialog(XamlRoot root,Conversation chat,string directory,ModelList? previousCoordinator,ModelList? previousWorker)
     {
@@ -80,7 +85,7 @@ public sealed partial class ModelPickerDialog : ContentDialog
         XamlRoot=root;this.directory=directory;
         Panel.Width=Math.Clamp(root.Size.Width-88,225,364);
         coordinator=new(CoordinatorPicker,CoordinatorEffort,chat.Coordinator,UpdateApply);
-        worker=new(WorkerPicker,WorkerEffort,chat.Worker,UpdateApply);
+        worker=new(WorkerPicker,WorkerEffort,chat.Worker,UpdateApply,isWorker:true,useProviderDefault:chat.UseProviderWorkerDefault);
         Opened+=async (_,_)=>await Load(previousCoordinator,previousWorker);
         Closing+=(_,_)=>lifetime.Cancel();
         Closed+=(_,_)=>lifetime.Dispose();

@@ -49,7 +49,8 @@ public sealed partial class MainWindow
                 dialog.SelectedCoordinator is ModelChoice c && dialog.SelectedWorker is ModelChoice w)
             {
                 if(chat.Coordinator.Effort!=null && c.Effort==null)chat.RestoreCoordinatorDefault=true;
-                chat.Coordinator=c;chat.Worker=w;store.Save(chat);DrawCurrent();
+                chat.Coordinator=c;chat.Worker=w;chat.UseProviderWorkerDefault=dialog.UseProviderWorkerDefault;
+                store.Save(chat);DrawCurrent();
             }
         }
         catch(Exception ex){if(!closing)Notify(ex.Message);}

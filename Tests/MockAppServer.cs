@@ -108,6 +108,10 @@ internal static class MockAppServer
             switch ((string?)r["method"])
             {
                 case "initialize": Result(new { userAgent = "test" }); break;
+                case "model/list":
+                    Result(new {data=new[]{new {model="gpt-6.2-astra", displayName="GPT-6.2 Astra",
+                        supportedReasoningEfforts=RoutingCases.Levels().Select(reasoningEffort=>new {reasoningEffort})}}});
+                    break;
                 case "thread/start":
                     if(r["params"]?["config"]?["shell_environment_policy.set"] is JsonObject env)
                     {
@@ -119,9 +123,7 @@ internal static class MockAppServer
                     Result(new { thread = new { id = thread } }); break;
                 case "turn/start":
                     var parameters=r["params"]!.AsObject();
-                    bool explicitEffort=Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO")=="efforts";
-                    if(explicitEffort ? (string?)parameters["effort"]!="high" : parameters.ContainsKey("effort"))
-                        throw new InvalidOperationException("Unexpected Codex effort on worker turn");
+                    RoutingCases.AssertTurn(parameters);
                     Result(new { turn = new { id = turn, status = "inProgress" } });
                     _ = Work(r["params"]!["input"]!.AsArray()); break;
                 case "turn/steer":

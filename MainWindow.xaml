@@ -59,7 +59,7 @@
           <Grid ColumnSpacing="10" RowSpacing="3">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" TextWrapping="Wrap"/>
             <TextBlock Grid.Column="1" Text="{Binding Status,Mode=OneWay}" Foreground="{ThemeResource StudioAccent}" FontSize="12"/>
             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Detail,Mode=OneWay}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" TextWrapping="Wrap"/>

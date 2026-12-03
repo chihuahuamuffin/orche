@@ -23,6 +23,7 @@ internal static class SteeringCases
         while (await Console.In.ReadLineAsync() is string line)
         {
             var req = JsonNode.Parse(line)!;
+            if (RoutingCases.AnswerRuleExtraction(req)) continue;
             object result = new { sessionId = "leader", configOptions = new[] { new { id = "model", currentValue = ModelChoice.DefaultCoordinator.Id } } };
             if ((string?)req["method"] == "initialize") result = new { agentCapabilities = new { loadSession = true } };
             if ((string?)req["method"] == "session/prompt")
@@ -109,12 +110,12 @@ internal static class SteeringCases
                 Environment.SetEnvironmentVariable(keys[2], mode); Environment.SetEnvironmentVariable(keys[3], state);
                 using var store = new ConversationStore(state);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                var chat = new Conversation { Project = project };
+                var chat = new Conversation { Project = project, UseProviderWorkerDefault=mode=="user" };
                 var input = new RunControl();
                 bool triggered = false;
                 string attachment = Path.Combine(state, "notes.txt");
                 File.WriteAllText(attachment, "ATTACHED-VALUE");
-                void Update() => input.Post("Use BLUE as well", [new("notes.txt", attachment, "text/plain")]);
+                void Update() => input.Post(mode=="user"?"Use BLUE as well. 리뷰는 울트라로":"Use BLUE as well", [new("notes.txt", attachment, "text/plain")]);
                 var replace = mode == "replace" ? Task.Run(async () =>
                 {
                     while (!File.Exists(Path.Combine(state, "routing"))) await Task.Delay(15, deadline.Token);
