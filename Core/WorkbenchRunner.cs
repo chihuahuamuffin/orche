@@ -7,7 +7,6 @@ public sealed record RunActivity(string Stage, string Detail, long Started, Mode
 
 public sealed class WorkbenchRunner
 {
-    private const int MaxWorkers = 24;
     private sealed record PlannedTask(string Title, string Action, string Task, string[]? Paths, bool Optional = false, string? Effort = null, bool Moonshot = false);
     private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false, JsonElement Notification = default);
     private static string Phase(string action) => action switch { "edit" => "구현", "review" => "검증", _ => "조사" };
@@ -136,7 +135,7 @@ public sealed class WorkbenchRunner
             if (previousProject != null && !StringComparer.OrdinalIgnoreCase.Equals(previousProject,chat.Project))
                 next += "\n프로젝트 폴더가 다시 연결되었습니다. 이전 대화의 경로를 사용하기 전에 현재 대상 프로젝트에서 파일과 작업 상태를 확인하세요.";
             if (recovery.Length > 0) next += "\n다음은 이전 실행이 중단될 때의 기록입니다. 새 요청이 작업 재개를 요구하면 기존 변경과 마지막 작업 결과를 확인하세요:\n" + recovery;
-            if (ledger != null) next += "\n중단된 실행 명세와 검증 의무를 계속 사용하세요.\n" + JsonSerializer.Serialize(new { ledger.Goal, ledger.Criteria, ledger.NeedsReview, ledger.Failures, ledger.Unresolved });
+            if (ledger != null) next += "\n이전 버전에서 안내한 누적 수정·위임 횟수 제한은 해제되었습니다. 현재 요청의 파일 수정 권한에 따라 같은 원장에서 작업을 이어가고, 기존 완료 기준과 검증 의무를 적용하세요.\n" + JsonSerializer.Serialize(new { ledger.Goal, ledger.Criteria, ledger.NeedsReview, ledger.Failures, ledger.Unresolved });
             if (Pending().Length > 0) next += "\n이전 수정안:\n" + EditManifest(Pending());
             var userUpdates = new List<AdditionalInstruction>();
             var observations = new List<string>();
@@ -341,8 +340,6 @@ public sealed class WorkbenchRunner
                     Add(coordinator.Name, "수정안 결정", decision.Report, neon.SessionId, coordinator);
                     next = instructions + "\n선택 결과 저장됨. 남은 수정안:\n" + EditManifest(Pending()); continue;
                 }
-                if (ledger.Assignments + jobs.Length > MaxWorkers || (writes || integrates) && ledger.Writes >= 8)
-                { chat.Status = "미해결"; Add("실행기", "반복 한도", "이 실행의 위임 또는 수정 한도에 도달했습니다."); return; }
                 bool parallel = jobs.Length > 1;
                 bool review = jobs.Any(j => j.Action == "review");
                 if (writes && review) { next = instructions + "\n독립 검증은 적용 후에 실행하세요."; if (++corrections >= 3) throw new InvalidDataException("검증 순서 오류"); continue; }

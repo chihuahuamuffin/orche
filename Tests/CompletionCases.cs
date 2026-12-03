@@ -128,6 +128,25 @@ internal static class CompletionCases
         }
         try
         {
+            foreach (int assignments in new[] { 19, 24 })
+            {
+                string dir = "previous-limit-" + assignments;
+                var open = new RunLedger { Goal = "Edit and verify", Writes = 8, Assignments = assignments, NeedsReview = true,
+                    Criteria = [new("compile", "command", "cmd.exe /d /c verify.cmd")] };
+                using (var old = new ConversationStore(Path.Combine(root, dir + "-state")))
+                    old.Save(new Conversation { Project = Path.Combine(root, dir), Status = "미해결", Messages = [
+                        new("나", "요청", open.Goal) { Run = open, RunId = open.Id },
+                        new("실행기", "반복 한도", "이 실행의 위임 또는 수정 한도에 도달했습니다.") ] });
+
+                var continued = await Run(dir, "build-check", "같은 대화에서 수정하고 검증해 줘.");
+                var run = continued.Messages.Select(m => m.Run).OfType<RunLedger>().Single();
+                Assert(continued.Status == "완료" && run.Closed && run.Id == open.Id &&
+                    run.Writes == 9 && run.Assignments == assignments + 2 &&
+                    File.ReadAllText(Path.Combine(continued.Project, "code.txt")) == "changed" &&
+                    run.Evidence.Single().Command?.ExitCode == 0,
+                    $"Could not resume the saved ledger at 8 edits and {assignments} assignments: " + continued.Messages.Last().Text);
+                Console.WriteLine($"PASS persisted ledger resumes at 8 edits / {assignments} assignments and closes after independent verification");
+            }
             foreach (var scenario in new[] { "build-check", "tampered-check", "root-check", "root-change" })
             {
                 var build = await Run(scenario, scenario, "Write the change and verify it with verify.cmd.");
