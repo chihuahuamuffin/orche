@@ -173,11 +173,10 @@
           <TextBlock x:Name="SearchEmpty" Grid.Row="2" Visibility="Collapsed" Text="검색 결과 없음" Margin="8,12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </Grid>
         <StackPanel x:Name="QuotaDock" Grid.Row="1" Padding="6,6,6,10" Spacing="5">
-          <Grid x:Name="QuotaLayout" Padding="0,6,0,0" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,1,0,0">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <ItemsControl x:Name="QuotaRows" HorizontalContentAlignment="Stretch" AutomationProperties.Name="계정별 잔여량">
-              <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:QuotaRow">
+          <Grid x:Name="QuotaRows" Padding="0,6,0,0" Background="Transparent" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,1,0,0"
+                AutomationProperties.Name="계정별 잔여량" PointerEntered="QuotaPointerEntered" PointerExited="QuotaPointerExited">
+            <Grid.Resources>
+              <DataTemplate x:Key="QuotaRowTemplate" x:DataType="local:QuotaRow">
                 <Grid Margin="0,1" MinHeight="30" Background="Transparent" ColumnSpacing="6"
                       ToolTipService.ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Detail}">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -195,10 +194,15 @@
                   <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="12" VerticalAlignment="Center"
                              TextTrimming="CharacterEllipsis" Visibility="{Binding LabelVisibility}"/>
                 </Grid>
-              </DataTemplate></ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <Button x:Name="QuotaRefresh" Grid.Column="1" Width="28" Height="28" MinWidth="0" MinHeight="0" Padding="0"
-                    Style="{StaticResource QuietButton}" VerticalAlignment="Top" HorizontalAlignment="Center"
+              </DataTemplate>
+            </Grid.Resources>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ContentPresenter x:Name="GeminiQuotaRow" ContentTemplate="{StaticResource QuotaRowTemplate}" HorizontalContentAlignment="Stretch"/>
+            <ContentPresenter x:Name="CodexQuotaRow" Grid.Row="1" ContentTemplate="{StaticResource QuotaRowTemplate}" HorizontalContentAlignment="Stretch"/>
+            <Button x:Name="QuotaRefresh" Grid.Column="1" Width="28" Height="28" MinWidth="0" MinHeight="0" Padding="0" Opacity="0"
+                    Style="{StaticResource QuietButton}" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    GotFocus="QuotaRefreshFocusChanged" LostFocus="QuotaRefreshFocusChanged"
                     AutomationProperties.Name="잔여량 새로고침" ToolTipService.ToolTip="Gemini와 Codex 잔여량 새로고침" Click="RefreshQuotaClicked">
               <Grid>
                 <FontIcon x:Name="QuotaRefreshIcon" Glyph="&#xE72C;" FontSize="14"/>

@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         Sidebar.Visibility=SidebarGrip.Visibility=ToVisibility(nav);
         LeftCol.Width=new(nav?ConstrainSidebar(preferredSidebarWidth??(width<740?160:196),width):44);
         Grid.SetColumn(QuotaRefresh,nav?1:0);
-        Grid.SetRow(QuotaRefresh,nav?0:1);
+        Grid.SetRow(QuotaRefresh,nav?0:2);
         LocalStorageNote.Visibility=ToVisibility(nav);
         bool stacked=detailsOpen && narrow;
         Grid.SetRow(DetailsArea,stacked?1:0);

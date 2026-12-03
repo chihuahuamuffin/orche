@@ -19,6 +19,21 @@ public sealed partial class MainWindow
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer quotaTimer;
     private readonly TimeSpan quotaInterval=TimeSpan.FromMinutes(5);
     private long? lastQuotaAttempt;
+    private bool quotaHovered;
+
+    private void QuotaPointerEntered(object sender,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        quotaHovered=true;
+        UpdateQuotaRefreshVisibility();
+    }
+    private void QuotaPointerExited(object sender,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        quotaHovered=false;
+        UpdateQuotaRefreshVisibility();
+    }
+    private void QuotaRefreshFocusChanged(object sender,RoutedEventArgs e)=>UpdateQuotaRefreshVisibility();
+    private void UpdateQuotaRefreshVisibility() =>
+        QuotaRefresh.Opacity=quotaHovered || QuotaRefresh.FocusState is FocusState.Keyboard or FocusState.Programmatic ? 1 : 0;
 
     private void ScheduleQuota()
     {
@@ -121,8 +136,8 @@ public sealed partial class MainWindow
         var leader=current?.Coordinator;
         var gemini=QuotaDisplay(QuotaProvider.Antigravity,"gemini","Gemini");
         var codex=QuotaDisplay(QuotaProvider.Codex,"codex","Codex");
-        QuotaRow[] rows=[gemini.Row,codex.Row];
-        if(QuotaRows.ItemsSource is not QuotaRow[] previous || !previous.SequenceEqual(rows))QuotaRows.ItemsSource=rows;
+        if(!gemini.Row.Equals(GeminiQuotaRow.Content))GeminiQuotaRow.Content=gemini.Row;
+        if(!codex.Row.Equals(CodexQuotaRow.Content))CodexQuotaRow.Content=codex.Row;
 
         var selected=leader==null || leader.Id.StartsWith("gemini",StringComparison.OrdinalIgnoreCase)
             ?gemini:QuotaDisplay(QuotaProvider.Antigravity,leader.Id,leader.Name);
