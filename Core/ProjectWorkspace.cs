@@ -12,6 +12,7 @@ internal sealed class ProjectWorkspace(string project, string state)
     private readonly string root = Path.GetFullPath(project);
     private readonly string stateRoot = Path.GetFullPath(state);
     private bool p4;
+    private string? localConfig;
     private static string? Tool(string name) => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
         .Select(p => p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p => Path.Combine(p, name + ".exe")).FirstOrDefault(File.Exists);
 
@@ -33,24 +34,44 @@ internal sealed class ProjectWorkspace(string project, string state)
     {
         var git = await Command(root, "git", ["rev-parse", "--show-toplevel"], ct);
         if (git.Code == 0) return;
+        // p4 set includes per-user/registry settings that need not be present in the process environment.
+        var setting=await Command(root,"p4",["set","-q","P4CONFIG"],ct);
+        const string prefix="P4CONFIG=";
+        string? configured=setting.Output.Split('\n').FirstOrDefault(s=>s.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))?[prefix.Length..].Trim();
+        string? config=FindProjectConfig(configured);
+        if(config!=null && string.IsNullOrEmpty(configured))localConfig=Path.GetFileName(config);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            var where = await Command(root, "p4", ["-ztag", "where", Path.Combine(root, "__orche_mapping_probe__")], timeout.Token);
+            var where = await P4(["-ztag", "where", Path.Combine(root, "__orche_mapping_probe__")], timeout.Token);
             p4 = where.Code == 0 && where.Output.Contains("... depotFile ") && !where.Output.Contains("... unmap");
-            if (!p4 && HasP4Config()) throw new IOException("Perforce 매핑을 확인할 수 없습니다. " + where.Error);
+            if (!p4 && config!=null) throw new IOException($"Perforce 작업공간 매핑을 확인할 수 없습니다. {config}의 연결과 로그인 상태를 확인한 뒤 다시 시도하세요. " + where.Error.Trim());
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !HasP4Config()) { }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            if(config!=null)throw new IOException($"Perforce 연결 시간이 초과되었습니다. {config}의 연결을 확인한 뒤 다시 시도하세요.");
+        }
     }
 
-    private bool HasP4Config()
+    private string? FindProjectConfig(string? configured)
     {
-        var name = Environment.GetEnvironmentVariable("P4CONFIG") ?? ".p4config";
+        string[] candidates=string.IsNullOrEmpty(configured)?[".p4config","p4config.txt"]:[configured];
+        string profile=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         for (var d = new DirectoryInfo(root); d != null; d = d.Parent)
-            if (File.Exists(Path.Combine(d.FullName, Path.GetFileName(name)))) return true;
-        return false;
+        {
+            // A home or drive-level file does not establish that every child project uses Perforce.
+            if(string.IsNullOrEmpty(configured) && (d.Parent==null || d.FullName.Equals(profile,Paths)))break;
+            foreach(var name in candidates)
+            {
+                string path=Path.Combine(d.FullName,name);
+                if(File.Exists(path))return path;
+            }
+        }
+        return null;
     }
+    private Task<ToolResult> P4(string[] args,CancellationToken ct,string? stdin=null) =>
+        Command(root,"p4",localConfig==null?args:["-E","P4CONFIG="+localConfig,..args],ct,stdin);
     private static bool Under(string path, string dir) => path.StartsWith(Path.TrimEndingDirectorySeparator(dir) + Path.DirectorySeparatorChar, Paths);
     internal static string Resolve(string dir, string relative)
     {
@@ -152,7 +173,7 @@ internal sealed class ProjectWorkspace(string project, string state)
     private async Task PrepareP4(string path, bool exists, bool deletion, RunLedger ledger, Action save, CancellationToken ct)
     {
         var spec = path.Replace("%", "%25").Replace("#", "%23").Replace("@", "%40").Replace("*", "%2A");
-        var opened = await Command(root, "p4", ["-ztag", "opened", spec], ct);
+        var opened = await P4(["-ztag", "opened", spec], ct);
         if (opened.Output.Contains("... action "))
         {
             if (!deletion && (opened.Output.Contains("... action delete") || opened.Output.Contains("... action move/delete")))
@@ -162,18 +183,18 @@ internal sealed class ProjectWorkspace(string project, string state)
         }
         if (ledger.Changelist == null)
         {
-            var cl = await Command(root, "p4", ["change", "-i"], ct, "Change: new\n\nDescription:\n\tOrche " + ledger.Id + "\n");
+            var cl = await P4(["change", "-i"], ct, "Change: new\n\nDescription:\n\tOrche " + ledger.Id + "\n");
             var m = System.Text.RegularExpressions.Regex.Match(cl.Output, @"Change (\d+) created");
             if (cl.Code != 0 || !m.Success) throw new IOException("작업 CL 생성 실패: " + cl.Error + cl.Output);
             ledger.Changelist = int.Parse(m.Groups[1].Value); save();
         }
-        var stat = await Command(root, "p4", ["-ztag", "fstat", spec], ct);
+        var stat = await P4(["-ztag", "fstat", spec], ct);
         bool tracked = stat.Output.Contains("... haveRev ");
         if (!tracked && (!exists || deletion)) return;
         string op = deletion ? "delete" : tracked ? "edit" : "add";
-        var res = await Command(root, "p4", [op, "-c", ledger.Changelist.Value.ToString(), spec], ct);
-        if (res.Code != 0) throw new IOException(res.Error + res.Output);
-        var confirm = await Command(root, "p4", ["-ztag", "opened", spec], ct);
+        var res = await P4([op, "-c", ledger.Changelist.Value.ToString(), spec], ct);
+        if (res.Code != 0) throw new IOException($"p4 {op} 실패 · {path}. Perforce 로그인, 파일 잠금 및 쓰기 권한을 확인하세요. "+res.Error+res.Output);
+        var confirm = await P4(["-ztag", "opened", spec], ct);
         if (confirm.Code != 0 || !confirm.Output.Contains("... action " + op) || !confirm.Output.Split('\n').Any(l => l.TrimEnd() == "... change " + ledger.Changelist))
             throw new IOException("Perforce 작업 CL에 열린 파일을 확인할 수 없습니다: " + path);
     }
@@ -204,19 +225,27 @@ internal sealed class ProjectWorkspace(string project, string state)
             }
             if (original != current) throw new IOException("작업 중 원본이 변경되었습니다: " + n);
             if (p4) await PrepareP4(dest, current != "-", expected == "-", ledger, save, ct);
-            if (expected == "-") { if (File.Exists(dest)) File.Delete(dest); }
-            else
+            try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                string tmp = Path.Combine(Path.GetDirectoryName(dest)!, ".orche-" + Guid.NewGuid().ToString("N") + ".tmp");
-                try
+                if (expected == "-") { if (File.Exists(dest)) File.Delete(dest); }
+                else
                 {
-                    await Copy(after, tmp, ct);
-                    if (await Hash(dest, ct) != current) throw new IOException("통합 중 원본이 변경되었습니다: " + n);
-                    File.Move(tmp, dest, true);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    string tmp = Path.Combine(Path.GetDirectoryName(dest)!, ".orche-" + Guid.NewGuid().ToString("N") + ".tmp");
+                    try
+                    {
+                        await Copy(after, tmp, ct);
+                        if (await Hash(dest, ct) != current) throw new IOException("통합 중 원본이 변경되었습니다: " + n);
+                        File.Move(tmp, dest, true);
+                    }
+                    finally { if (File.Exists(tmp)) File.Delete(tmp); }
+                    if (p4 && current == "-") await PrepareP4(dest, true, false, ledger, save, ct);
                 }
-                finally { if (File.Exists(tmp)) File.Delete(tmp); }
-                if (p4 && current == "-") await PrepareP4(dest, true, false, ledger, save, ct);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                string hint=p4?"Perforce에서 파일이 편집용으로 열려 있는지와 Windows 쓰기 권한을":"파일의 읽기 전용 속성과 폴더 쓰기 권한을";
+                throw new UnauthorizedAccessException($"원본 파일 쓰기가 거부되었습니다 · {dest}. {hint} 확인한 뒤 기존 수정안 반영을 다시 요청하세요.",ex);
             }
             if (await Hash(dest, ct) != expected) throw new IOException("반영 결과 불일치: " + n);
         }

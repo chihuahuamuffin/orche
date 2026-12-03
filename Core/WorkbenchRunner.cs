@@ -332,7 +332,12 @@ public sealed class WorkbenchRunner
                 async Task Apply(WorkerRun j)
                 {
                     try { await workspace.Apply(j, ledger, Save, ct); j.MergeStatus = "applied"; j.Detail = "프로젝트 파일 반영 확인"; }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { j.MergeStatus = "conflict"; j.Detail = "통합 보류 · " + ex.Message; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        j.MergeStatus = "conflict";
+                        j.Detail = "통합 보류 · " + ex.Message;
+                        if(ex is UnauthorizedAccessException)Add("실행기","권한 확인 필요",ex.Message);
+                    }
                     Save();
                 }
                 if (integrates)

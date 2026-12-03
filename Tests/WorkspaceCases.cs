@@ -137,6 +137,27 @@ internal static class WorkspaceCases
             Check(File.ReadAllText(path) == "base+user+worker" && (await Run(client, "p4", ["opened", "-c", cl])).Contains("existing.txt")
                 && run.Changelist != null && run.Changelist.ToString() != cl && (await Run(client, "p4", ["opened", "-c", run.Changelist.ToString()!])).Contains("second.txt"),
                 "existing Perforce pending CL preserved; newly opened file goes into Orche CL");
+            string nested=Directory.CreateDirectory(Path.Combine(client,"ProjectM")).FullName;
+            string locked=Path.Combine(nested,"tracked.cs");
+            File.WriteAllText(locked,"before");
+            await Run(client,"p4",["add",locked]);
+            await Run(client,"p4",["submit","-d","scoped config fixture",locked]);
+            Check(File.GetAttributes(locked).HasFlag(FileAttributes.ReadOnly),"Perforce fixture begins read-only");
+            File.WriteAllText(Path.Combine(client,"p4config.txt"),"P4PORT="+endpoint+"\nP4CLIENT=orche_fixture\nP4USER=orche_fixture\n");
+            Environment.SetEnvironmentVariable("P4CONFIG",null);
+            Environment.SetEnvironmentVariable("P4PORT","127.0.0.1:1");
+            var nestedWorkspace=new ProjectWorkspace(nested,Path.Combine(testRoot,"nested-state"));
+            await nestedWorkspace.Detect(ct);
+            var edit=new WorkerRun {Title="nested",Task="write",Action="edit",Paths=["tracked.cs"]};
+            await nestedWorkspace.Prepare(edit,ct);
+            File.WriteAllText(Path.Combine(edit.WorkingDirectory!,"tracked.cs"),"after");
+            await nestedWorkspace.Seal(edit,ct);
+            await nestedWorkspace.Release(edit);
+            var nestedRun=new RunLedger();
+            await nestedWorkspace.Apply(edit,nestedRun,()=>{},ct);
+            var opened=await Run(nested,"p4",["-E","P4CONFIG=p4config.txt","opened",locked]);
+            Check(nestedRun.Changelist!=null && File.ReadAllText(locked)=="after" && opened.Contains("change "+nestedRun.Changelist),
+                "parent p4config.txt opens read-only source in the right CL without changing global settings");
         }
         finally
         {
