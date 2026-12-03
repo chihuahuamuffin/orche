@@ -49,7 +49,7 @@ public sealed partial class MainWindow
             (true, true, false, VirtualKey.A) when current != null && WritePermission.IsEnabled =>
                 () => WritePermission.Focus(FocusState.Keyboard),
             (true, true, false, VirtualKey.U) when AttachButton.IsEnabled => () => PickFiles(AttachButton, e),
-            (true, false, false, VirtualKey.End) when Inside(focus, ChatScroll) || Inside(focus, LatestMessageButton) =>
+            (true, false, false, VirtualKey.End) when Inside(focus, ChatScroll) || Inside(focus, LatestMessageButton) || Inside(focus,MessageIndex) =>
                 () => GoToLatestMessage(LatestMessageButton, e),
             _ => null
         };
@@ -102,7 +102,8 @@ public sealed partial class MainWindow
         if (detailsOpen) regions.Add((DetailsArea, TurnPicker));
         if (regions.Count == 0) return;
         int index = regions.FindIndex(r => Inside(focus, r.Region));
-        if (index < 0 && Inside(focus, LatestMessageButton)) index = regions.FindIndex(r => r.Region == ChatScroll);
+        if (index < 0 && (Inside(focus, LatestMessageButton) || Inside(focus,MessageIndex))) index = regions.FindIndex(r => r.Region == ChatScroll);
+        if (index < 0 && Inside(focus,SidebarGrip)) index = regions.FindIndex(r => r.Region == Sidebar);
         int next = index < 0 ? (reverse ? regions.Count - 1 : 0)
             : (index + regions.Count + (reverse ? -1 : 1)) % regions.Count;
         regions[next].Target.Focus(FocusState.Keyboard);

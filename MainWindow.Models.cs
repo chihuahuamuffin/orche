@@ -11,11 +11,23 @@ public sealed class SidebarGroup(string project) : List<SidebarEntry>
     public string NewLabel=>Name+" 새 대화";
 }
 
-public sealed record SidebarEntry(Conversation Chat,string Meta,bool Selected)
+public sealed class SidebarEntry(Conversation chat) : System.ComponentModel.INotifyPropertyChanged
 {
-    public string Title=>Chat.Title;
-    public string AccessibleName=>Title+" · "+Chat.Status;
-    public Visibility Indicator=>Selected?Visibility.Visible:Visibility.Collapsed;
+    public Conversation Chat=>chat;
+    public string Title { get; private set; }="";
+    public string Meta { get; private set; }="";
+    public string AccessibleName=>Title+" · "+chat.Status;
+    public Visibility Indicator { get; private set; }
+    public bool IsRunning { get; private set; }
+    public Visibility ActivityVisibility=>IsRunning?Visibility.Visible:Visibility.Collapsed;
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    public void Update(string meta,bool selected,bool running)
+    {
+        var indicator=selected?Visibility.Visible:Visibility.Collapsed;
+        if(Title==chat.Title && Meta==meta && Indicator==indicator && IsRunning==running)return;
+        Title=chat.Title;Meta=meta;Indicator=indicator;IsRunning=running;
+        PropertyChanged?.Invoke(this,new(string.Empty));
+    }
     public override string ToString()=>AccessibleName;
 }
 

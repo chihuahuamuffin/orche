@@ -21,6 +21,7 @@ public sealed partial class MainWindow : Window
     private readonly ConversationStore store;
     private readonly List<Conversation> chats;
     private readonly CollectionViewSource threadGroups=new(){IsSourceGrouped=true};
+    private readonly Dictionary<Conversation,SidebarEntry> sidebarEntries=new();
     private Conversation? current, running;
     private CancellationTokenSource? cancel;
     private RunControl? runControl;
@@ -46,6 +47,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         ChatScroll.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty,(_,_)=>QueueTranscriptScroll());
         ChatScroll.ViewChanged+=TranscriptViewChanged;
+        ChatScroll.SizeChanged+=(_,_)=>QueueTranscriptScroll();
+        MessageIndex.ItemsSource=indexMarks;
         ExtendsContentIntoTitleBar=true;
         SetTitleBar(DragRegion);
         Surface.ActualThemeChanged+=(_,_)=>UpdateCaptionTheme();
@@ -54,6 +57,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1240,820));
         var data=Environment.GetEnvironmentVariable("NEON_WORKBENCH_STATE");
         store=new ConversationStore(string.IsNullOrWhiteSpace(data)?ConversationStore.DefaultDirectory:data);
+        preferredSidebarWidth=store.LoadSidebarWidth();
         chats=store.Load();
         foreach(var chat in chats.Where(c=>c.Status.EndsWith("중",StringComparison.Ordinal)))
         {
@@ -144,6 +148,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(ComposerProject,c?.Project);
         ComposerProject.Visibility=ToVisibility(c!=null);
         followTranscriptEnd=true;lastTranscriptOffset=0;
+        jumpTarget=null;
         followLatest=true;detailMode=0;detailsOpen=false;
         Footer.Visibility=Visibility.Collapsed;
         painting=true;
@@ -177,13 +182,18 @@ public sealed partial class MainWindow : Window
                     if(Blank(chat) && chat!=blank)continue;
                     if(query.Length>0 && !chat.Title.Contains(query,StringComparison.OrdinalIgnoreCase) &&
                         !chat.Project.Contains(query,StringComparison.OrdinalIgnoreCase))continue;
-                    var row=new SidebarEntry(chat,chat.Status+" · "+Since(Activity(chat)),chat==current);
+                    if(!sidebarEntries.TryGetValue(chat,out var row))sidebarEntries[chat]=row=new(chat);
+                    row.Update(chat.Status+" · "+Since(Activity(chat)),chat==current,chat==running);
                     rows.Add(row);if(chat==current)selection=row;
                 }
                 if(rows.Count>0)groups.Add(rows);
             }
-            threadGroups.Source=groups;
-            ThreadList.ItemsSource=threadGroups.View;
+            if(threadGroups.Source is not List<SidebarGroup> old || old.Count!=groups.Count ||
+                !old.Zip(groups).All(pair=>pair.First.SequenceEqual(pair.Second)))
+            {
+                threadGroups.Source=groups;
+                ThreadList.ItemsSource=threadGroups.View;
+            }
             ThreadList.SelectedItem=selection;
             SearchEmpty.Visibility=ToVisibility(groups.Count==0 && query.Length>0);
         }

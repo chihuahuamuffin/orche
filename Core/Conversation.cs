@@ -90,7 +90,23 @@ public sealed class ConversationStore : IDisposable
             DataSource = Path.Combine(DirectoryPath, "workbench.db") }.ToString());
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, updated TEXT NOT NULL, document TEXT NOT NULL)";
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, updated TEXT NOT NULL, document TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ui_preferences(key TEXT PRIMARY KEY, value REAL NOT NULL);
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    public double? LoadSidebarWidth()
+    {
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT value FROM ui_preferences WHERE key='sidebar_width'";
+        return cmd.ExecuteScalar() is double width && double.IsFinite(width)?width:null;
+    }
+    public void SaveSidebarWidth(double width)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="INSERT INTO ui_preferences(key,value) VALUES ('sidebar_width',$width) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+        cmd.Parameters.AddWithValue("$width",width);
         cmd.ExecuteNonQuery();
     }
     public List<Conversation> Load()

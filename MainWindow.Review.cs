@@ -30,8 +30,8 @@ public sealed partial class MainWindow
         CaptionInset.Width=new(Math.Max(0,AppWindow.TitleBar.RightInset/scale));
         bool narrow=width<780;
         bool nav=detailsOpen?reviewNav && width>=1020:narrow?smallNav:sidebarOpen;
-        Sidebar.Visibility=ToVisibility(nav);
-        LeftCol.Width=new(nav?(width<740?160:196):0);
+        Sidebar.Visibility=SidebarGrip.Visibility=ToVisibility(nav);
+        LeftCol.Width=new(nav?ConstrainSidebar(preferredSidebarWidth??(width<740?160:196),width):0);
         bool stacked=detailsOpen && narrow;
         Grid.SetRow(DetailsArea,stacked?1:0);
         Grid.SetColumn(DetailsArea,stacked?0:2);
@@ -130,13 +130,13 @@ public sealed partial class MainWindow
         WelcomeHint.Text=current==null?"작업할 로컬 폴더를 선택하세요.":"증상이나 원하는 결과를 적고, 필요한 캡처를 붙여넣으세요.";
         ChatStatus.Text=current?.Status??"";ChatStatus.Visibility=ToVisibility(!empty);
         DetailsButton.IsEnabled=!empty;
-        Transcript.Children.Clear();DraftAttachments.Children.Clear();
+        messageAnchors.Clear();Transcript.Children.Clear();DraftAttachments.Children.Clear();
         if(current!=null)
         {
             DrawTranscript(current.Messages);
             foreach(var file in current.DraftFiles)DraftAttachments.Children.Add(SmallButton(file.Name,()=>Preview(file,true)));
         }
-        DrawDetails();Controls();
+        SyncMessageIndex();QueueTranscriptScroll();DrawDetails();Controls();
     }
     private void TranscriptViewChanged(object? sender,ScrollViewerViewChangedEventArgs e)
     {
@@ -144,7 +144,7 @@ public sealed partial class MainWindow
         if(ChatScroll.ScrollableHeight-offset<=EndTolerance)followTranscriptEnd=true;
         else if(offset<lastTranscriptOffset)followTranscriptEnd=false;
         lastTranscriptOffset=offset;
-        UpdateLatestButton();
+        UpdateLatestButton();UpdateMessageIndex();
     }
     private void UpdateLatestButton()
     {
@@ -161,11 +161,12 @@ public sealed partial class MainWindow
             if(ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset<=EndTolerance)followTranscriptEnd=true;
             else if(followTranscriptEnd)
                 ChatScroll.ChangeView(null,ChatScroll.ScrollableHeight,null,true);
-            UpdateLatestButton();
+            UpdateLatestButton();UpdateMessageIndex();
         });
     }
     private void GoToLatestMessage(object sender,RoutedEventArgs e)
     {
+        jumpTarget=null;
         followTranscriptEnd=true;
         if(LatestMessageButton.FocusState==FocusState.Keyboard)Composer.Focus(FocusState.Keyboard);
         QueueTranscriptScroll();
@@ -198,7 +199,9 @@ public sealed partial class MainWindow
             }
             FlushActivity();
             if(line.IsRequest)request=line;
-            Transcript.Children.Add(MessageView(line,request));
+            var view=MessageView(line,request);
+            Transcript.Children.Add(view);
+            if(line.Author=="나")messageAnchors.Add((line,view));
         }
         FlushActivity();
     }
