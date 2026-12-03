@@ -141,6 +141,8 @@ public sealed partial class MainWindow : Window
     {
         if(current!=null)store.Save(current);
         current=c;selectedWorker=null;inspectedRequest=null;expanded.Clear();openWorkLogs.Clear();
+        ComposerProject.DataContext=c;
+        ComposerProject.Visibility=ToVisibility(c!=null);
         followTranscriptEnd=true;lastTranscriptOffset=0;
         followLatest=true;detailMode=0;detailsOpen=false;
         Footer.Visibility=Visibility.Collapsed;
