@@ -1,0 +1,211 @@
+<Window x:Class="LocalWorkbench.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Orche">
+  <Grid x:Name="Surface" Background="{ThemeResource StudioCanvas}">
+    <Grid.Resources>
+      <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+        <Setter Property="Padding" Value="9,5"/>
+      </Style>
+      <DataTemplate x:Key="UserMessageTemplate">
+        <StackPanel HorizontalAlignment="Right" MaxWidth="540" Background="Transparent">
+          <Border Background="{ThemeResource StudioBubble}" Padding="14,9" CornerRadius="17" HorizontalAlignment="Right">
+            <StackPanel x:Name="UserContent" Spacing="4">
+              <TextBlock x:Name="UserBody" FontSize="14" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+            </StackPanel>
+          </Border>
+          <StackPanel x:Name="UserActions" Orientation="Horizontal" HorizontalAlignment="Right"
+                      Margin="0,2,2,0" Spacing="4" Height="26" Opacity="0">
+            <TextBlock x:Name="SentTime" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Button x:Name="CopyMessage" Style="{StaticResource QuietButton}" MinWidth="26" MinHeight="26" Padding="4"
+                    AutomationProperties.Name="메시지 복사" ToolTipService.ToolTip="메시지 복사">
+              <FontIcon Glyph="&#xE8C8;" FontSize="13"/>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+      </DataTemplate>
+      <Style x:Key="ReportAuthorMark" TargetType="Border">
+        <Setter Property="Width" Value="9"/><Setter Property="Height" Value="9"/>
+        <Setter Property="CornerRadius" Value="5"/><Setter Property="BorderThickness" Value="2"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource StudioAccent}"/>
+      </Style>
+      <Style x:Key="EvidenceLink" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+        <Setter Property="Foreground" Value="{ThemeResource StudioAccent}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Padding" Value="6,4"/>
+      </Style>
+      <DataTemplate x:Key="ParallelWorkerTemplate">
+        <Border Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}" ToolTipService.ToolTip="{Binding Task}"
+                BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,2">
+          <Grid ColumnSpacing="10" RowSpacing="3">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Grid.Column="1" Text="{Binding Status,Mode=OneWay}" Foreground="{ThemeResource StudioAccent}" FontSize="12"/>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Detail,Mode=OneWay}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" TextWrapping="Wrap"/>
+          </Grid>
+        </Border>
+      </DataTemplate>
+      <DataTemplate x:Key="WorkLogTemplate">
+        <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="10,6,10,10">
+          <Expander.Resources>
+            <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent"/>
+            <StaticResource x:Key="ExpanderHeaderBorderBrush" ResourceKey="StudioLine"/>
+            <Thickness x:Key="ExpanderHeaderBorderThickness">0,1,0,1</Thickness>
+          </Expander.Resources>
+        </Expander>
+      </DataTemplate>
+    </Grid.Resources>
+    <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Border Background="{ThemeResource StudioRail}" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,0,0,1">
+      <Grid Padding="10,0,0,0" ColumnSpacing="6">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="CaptionInset" Width="144"/></Grid.ColumnDefinitions>
+        <Button x:Name="NavButton" Style="{StaticResource QuietButton}" AutomationProperties.Name="대화 목록" ToolTipService.ToolTip="대화 목록" Click="ToggleSidebar"><FontIcon Glyph="&#xE700;" FontSize="16"/></Button>
+        <Grid Grid.Column="1" x:Name="DragRegion" Background="Transparent">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+            <Image x:Name="BrandIcon" Source="ms-appx:///Assets/Orche.png" Width="24" Height="24" AutomationProperties.AccessibilityView="Raw"/>
+            <TextBlock Text="Orche" FontWeight="SemiBold"/>
+          </StackPanel>
+        </Grid>
+        <Button Grid.Column="2" x:Name="DetailsButton" Style="{StaticResource QuietButton}" Content="작업 상세" Click="ToggleDetails"/>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="1" x:Name="WorkspaceGrid">
+      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="BottomDetail" Height="0"/></Grid.RowDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="LeftCol" Width="220"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RightCol" Width="0"/></Grid.ColumnDefinitions>
+      <Border x:Name="Sidebar" Padding="10,14" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource StudioLine}" Background="{ThemeResource StudioRail}">
+        <Grid RowSpacing="7">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <TextBox x:Name="SearchBox" PlaceholderText="대화 검색" AutomationProperties.Name="대화 검색" TextChanged="SearchChanged"/>
+          <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="프로젝트" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="8,0"/>
+            <Button x:Name="OpenFolderButton" Grid.Column="1" Style="{StaticResource QuietButton}" AutomationProperties.Name="폴더 열기" ToolTipService.ToolTip="프로젝트 폴더 열기" Click="OpenProject"><FontIcon Glyph="&#xE8DA;" FontSize="16"/></Button>
+          </Grid>
+          <ListView x:Name="ThreadList" Grid.Row="2" SelectionMode="Single" SelectionChanged="SelectChat" AutomationProperties.Name="프로젝트와 대화 목록">
+            <ListView.Resources>
+              <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+            </ListView.Resources>
+            <ListView.ItemContainerStyle>
+              <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0,2"/>
+              </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.GroupStyle><GroupStyle HidesIfEmpty="True">
+              <GroupStyle.HeaderTemplate>
+                <DataTemplate>
+                  <Grid Margin="4,8,0,4" ColumnSpacing="6">
+                    <Grid.Resources><Style TargetType="TextBlock"><Setter Property="FontSize" Value="14"/></Style></Grid.Resources>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Project}"/>
+                    <Button Grid.Column="1" Style="{StaticResource QuietButton}" Content="＋" Tag="{Binding Project}" Click="NewProjectChat" AutomationProperties.Name="{Binding NewLabel}" ToolTipService.ToolTip="새 대화"/>
+                  </Grid>
+                </DataTemplate>
+              </GroupStyle.HeaderTemplate>
+            </GroupStyle></ListView.GroupStyle>
+            <ListView.ItemTemplate><DataTemplate>
+              <Grid Padding="8,6,10,6" MinHeight="52" ColumnSpacing="10" ToolTipService.ToolTip="{Binding Title}" AutomationProperties.Name="{Binding AccessibleName}">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Border x:Name="ThreadAccent" Height="26" Width="3" VerticalAlignment="Center" CornerRadius="1.5" Background="{ThemeResource StudioAccent}" Visibility="{Binding Indicator}"/>
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock Text="{Binding Meta}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+              </Grid>
+            </DataTemplate></ListView.ItemTemplate>
+          </ListView>
+          <TextBlock x:Name="SearchEmpty" Grid.Row="2" Visibility="Collapsed" Text="검색 결과 없음" Margin="8,12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          <Border Grid.Row="3" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,1,0,0" Padding="6,12,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xEDA2;" FontSize="13"/><TextBlock Text="이 기기에 저장" Style="{StaticResource CaptionTextBlockStyle}"/></StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+      <Grid x:Name="ConversationArea" Grid.Column="1" RowSpacing="12" Padding="20,0,20,18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border BorderThickness="0,0,0,1" BorderBrush="{ThemeResource StudioLine}" Padding="0,10">
+          <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ProjectName" VerticalAlignment="Center" MaxWidth="100" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock Grid.Column="1" Text="/" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock Grid.Column="2" x:Name="ChatTitle" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="3" x:Name="ChatStatus" VerticalAlignment="Center" FontSize="12" MaxWidth="160" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </Grid>
+        </Border>
+        <ScrollViewer Grid.Row="1" x:Name="ChatScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+          <Grid>
+            <StackPanel x:Name="Transcript" Spacing="22" Padding="0,12,5,12" MaxWidth="760" AutomationProperties.Name="중앙 대화"/>
+          </Grid>
+        </ScrollViewer>
+        <StackPanel x:Name="Welcome" Grid.Row="1" Spacing="8" MaxWidth="520" VerticalAlignment="Center" HorizontalAlignment="Center">
+          <TextBlock x:Name="WelcomeTitle" FontWeight="SemiBold" FontSize="23" TextWrapping="Wrap"/>
+          <TextBlock x:Name="WelcomeHint" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          <Button x:Name="WelcomeOpen" Content="폴더 열기" Click="OpenProject"/>
+        </StackPanel>
+        <StackPanel Grid.Row="2" MaxWidth="760" Spacing="6">
+          <Grid x:Name="LiveActivityBar" Visibility="Collapsed" Padding="6,4" ColumnSpacing="9" RowSpacing="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <ProgressRing x:Name="LiveRing" Width="17" Height="17" IsActive="False" Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="요청 실행 중"/>
+            <TextBlock x:Name="LiveStage" Grid.Column="1" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            <TextBlock x:Name="LiveTime" Grid.Column="2" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <TextBlock x:Name="LiveDetail" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+            <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource QuietButton}" FontSize="12" Padding="5,2" Content="최근 활동">
+              <Button.Flyout><Flyout x:Name="ActivityFlyout">
+                <ScrollViewer MaxWidth="360" MaxHeight="260" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl x:Name="ActivityItems" AutomationProperties.Name="현재 단계의 최근 활동">
+                    <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" MaxWidth="336" TextWrapping="Wrap" Margin="0,4"/></DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Flyout></Button.Flyout>
+            </Button>
+          </Grid>
+        <Border x:Name="ComposeBox" HorizontalAlignment="Stretch" Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}" BorderThickness="1" CornerRadius="10" Padding="12,8" AllowDrop="True" DragOver="DragFiles" Drop="DropFiles">
+          <StackPanel Spacing="4">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="DraftAttachments" Orientation="Horizontal" Spacing="5"/></ScrollViewer>
+            <TextBox x:Name="Composer" Background="Transparent" BorderThickness="0" Padding="4,8" PlaceholderText="작업을 요청하거나 결과에 이어서 질문하세요" AutomationProperties.Name="작업 요청" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="58" MaxHeight="150" TextChanged="EditDraft">
+              <TextBox.Resources>
+                <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+              </TextBox.Resources>
+            </TextBox>
+            <Grid x:Name="ComposeTools" ColumnSpacing="6" SizeChanged="ToolbarSizeChanged">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+              <Button x:Name="ModelButton" Style="{StaticResource QuietButton}" Foreground="{ThemeResource StudioAccent}" Padding="6,4" Click="ChooseModels" AutomationProperties.Name="지휘 및 작업 모델 선택" ToolTipService.ToolTip="지휘 및 작업 모델 선택">
+                <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock x:Name="RouteLabel" Text="모델" MaxWidth="265" TextTrimming="CharacterEllipsis"/><FontIcon Glyph="&#xE70D;" FontSize="11" VerticalAlignment="Center"/></StackPanel>
+              </Button>
+              <ToggleButton x:Name="WritePermission" IsChecked="True" Content="파일 수정 허용" FontSize="12" Padding="8,3" Checked="PermissionChanged" Unchecked="PermissionChanged"/>
+              </StackPanel>
+              <StackPanel x:Name="ComposeActions" Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+              <Button x:Name="AttachButton" Style="{StaticResource QuietButton}" AutomationProperties.Name="파일 첨부" ToolTipService.ToolTip="파일 첨부 · 이미지 붙여넣기" Click="PickFiles"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
+              <Button Grid.Column="4" x:Name="StopButton" Content="중지" Click="StopRun" Visibility="Collapsed"/>
+              <Button Grid.Column="5" x:Name="SendButton" Style="{StaticResource AccentButtonStyle}" Padding="10,4" AutomationProperties.Name="보내기" AutomationProperties.AcceleratorKey="Enter" ToolTipService.ToolTip="Enter로 보내기 · Shift+Enter로 줄바꿈" Click="SendRequest"><FontIcon Glyph="&#xE724;" FontSize="16"/></Button>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+        </StackPanel>
+        <TextBlock x:Name="Footer" Grid.Row="3" Visibility="Collapsed" IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"/>
+      </Grid>
+      <Border x:Name="DetailsArea" Grid.Column="2" Padding="14,10" Visibility="Collapsed" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource StudioLine}" Background="{ThemeResource StudioRaised}">
+        <Grid RowSpacing="12">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <SelectorBar x:Name="DetailTabs" SelectionChanged="DetailTab" AutomationProperties.Name="작업 상세">
+            <SelectorBar.Resources><StaticResource x:Key="SelectorBarItemPillFill" ResourceKey="StudioAccent"/></SelectorBar.Resources>
+            <SelectorBarItem x:Name="ChangesTab" Text="변경" Tag="2"/>
+            <SelectorBarItem x:Name="ChecksTab" Text="검증" Tag="1"/>
+            <SelectorBarItem x:Name="WorkerTab" Text="작업자" Tag="0"/>
+          </SelectorBar>
+          <ComboBox x:Name="TurnPicker" Grid.Row="1" AutomationProperties.Name="검토할 요청" HorizontalAlignment="Stretch" SelectionChanged="TurnChanged"/>
+          <ScrollViewer Grid.Row="2" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Details" Spacing="9"/></ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

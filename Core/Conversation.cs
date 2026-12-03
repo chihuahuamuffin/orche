@@ -1,0 +1,115 @@
+using Microsoft.Data.Sqlite;
+using System.Text.Json;
+
+namespace LocalWorkbench.Core;
+
+public sealed record Attachment(string Name, string Path, string Mime)
+{
+    public bool IsImage => Mime.StartsWith("image/", StringComparison.Ordinal);
+}
+
+public sealed record ChatLine(string Author, string Kind, string Text, string? SessionId = null,
+    Attachment[]? Files = null, string? Assignment = null)
+{
+    public DateTimeOffset Time { get; init; } = DateTimeOffset.Now;
+    public ChangeSet? Changes { get; set; }
+    public ReviewCheck[]? Checks { get; init; }
+    public ModelChoice? Model { get; init; }
+    public string? WorkAction { get; init; }
+    public WorkerRun[]? Workers { get; init; }
+    public string? WorkerId { get; init; }
+    public string? WorkerTitle { get; init; }
+    public string? BatchId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReviewReport => Kind=="작업 보고" && (WorkAction=="review" || (WorkAction==null && Author=="검증 Astra"));
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsEditAssignment => Kind.StartsWith("위임",StringComparison.Ordinal) && (WorkAction=="edit" || (WorkAction==null && Kind=="위임 · 구현 Astra"));
+}
+
+public sealed record ReviewCheck(string Criterion, string Status, string Evidence)
+{
+    public static List<ReviewCheck> Latest(IEnumerable<ChatLine> reports)
+    {
+        var latest=new Dictionary<string,ReviewCheck>(StringComparer.OrdinalIgnoreCase);
+        var batches=reports.Select((r,i)=>(r,key:r.BatchId??"legacy/"+i)).GroupBy(x=>x.key);
+        foreach(var batch in batches)
+            foreach(var checks in batch.SelectMany(x=>x.r.Checks??[]).GroupBy(c=>c.Criterion.Trim(),StringComparer.OrdinalIgnoreCase))
+                latest[checks.Key]=checks.OrderBy(c=>c.Status switch{"fail"=>0,"unverified"=>1,_=>2}).First();
+        return latest.Values.ToList();
+    }
+}
+public sealed record FileChange(string Path, string Kind, string Patch, int? Added = null, int? Removed = null);
+public sealed record ChangeSet(string State, List<FileChange> Files, string? Note = null, int? Total = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int FileCount => Total ?? Files.Count;
+}
+
+public sealed class Conversation
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Project { get; set; } = "";
+    public string Title { get; set; } = "새 대화";
+    public string Status { get; set; } = "대기";
+    public DateTimeOffset CreatedAt { get; set; }
+    public string? NeonSession { get; set; }
+    public ModelChoice Coordinator { get; set; } = ModelChoice.DefaultCoordinator;
+    public ModelChoice Worker { get; set; } = ModelChoice.DefaultWorker;
+    public List<ChatLine> Messages { get; set; } = [];
+    public List<Attachment> DraftFiles { get; set; } = [];
+    public string Draft { get; set; } = "";
+
+    public void EndOpenWorkers(string status,string reason)
+    {
+        foreach(var message in Messages)
+        {
+            foreach(var job in message.Workers??[])
+                if(job.Status is "대기" or "실행 중"){job.Status=status;job.Detail=reason;}
+            if(message.Changes is {State:"pending"})message.Changes=new("unavailable",[],reason);
+        }
+    }
+}
+
+public sealed class ConversationStore : IDisposable
+{
+    public static string DefaultDirectory => Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), "NeonAstraWorkbench");
+    private readonly SqliteConnection db;
+    public string DirectoryPath { get; }
+    public ConversationStore(string location)
+    {
+        DirectoryPath = Path.GetFullPath(location);
+        Directory.CreateDirectory(DirectoryPath);
+        db = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = Path.Combine(DirectoryPath, "workbench.db") }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, updated TEXT NOT NULL, document TEXT NOT NULL)";
+        cmd.ExecuteNonQuery();
+    }
+    public List<Conversation> Load()
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT document,updated FROM chats ORDER BY updated DESC";
+        using var rows = cmd.ExecuteReader();
+        var result = new List<Conversation>();
+        while (rows.Read())
+        {
+            var chat=JsonSerializer.Deserialize<Conversation>(rows.GetString(0))!;
+            if(chat.CreatedAt==default && DateTimeOffset.TryParse(rows.GetString(1),out var created)) chat.CreatedAt=created;
+            result.Add(chat);
+        }
+        return result;
+    }
+    public void Save(Conversation chat)
+    {
+        if(chat.CreatedAt==default)chat.CreatedAt=DateTimeOffset.Now;
+        using var cmd=db.CreateCommand();
+        cmd.CommandText = "INSERT INTO chats VALUES ($id,$time,$doc) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, document=excluded.document";
+        cmd.Parameters.AddWithValue("$id",chat.Id);
+        cmd.Parameters.AddWithValue("$time",DateTimeOffset.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$doc",JsonSerializer.Serialize(chat));
+        cmd.ExecuteNonQuery();
+    }
+    public void Dispose() => db.Dispose();
+}

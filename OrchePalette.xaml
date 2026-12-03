@@ -1,0 +1,68 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="StudioCanvas" Color="#F9F7FD"/>
+      <SolidColorBrush x:Key="StudioRail" Color="#F0ECF7"/>
+      <SolidColorBrush x:Key="StudioRaised" Color="#FFFFFF"/>
+      <SolidColorBrush x:Key="StudioBubble" Color="#EEE6FA"/>
+      <SolidColorBrush x:Key="StudioLine" Color="#D9D0E5"/>
+      <SolidColorBrush x:Key="StudioAccent" Color="#6031A9"/>
+      <SolidColorBrush x:Key="StudioSelected" Color="#E6DAF7"/>
+      <SolidColorBrush x:Key="StudioSelectedHover" Color="#DCCCF4"/>
+      <SolidColorBrush x:Key="AccentButtonBackground" Color="#7040C0"/>
+      <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#6335B0"/>
+      <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#542996"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="StudioSelected"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="StudioSelected"/>
+      <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="StudioLine"/>
+      <StaticResource x:Key="ContentDialogBackground" ResourceKey="StudioRaised"/>
+      <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="StudioCanvas"/>
+      <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="StudioRaised"/>
+      <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="StudioRaised"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Default">
+      <SolidColorBrush x:Key="StudioCanvas" Color="#1B1821"/>
+      <SolidColorBrush x:Key="StudioRail" Color="#16131C"/>
+      <SolidColorBrush x:Key="StudioRaised" Color="#25212D"/>
+      <SolidColorBrush x:Key="StudioBubble" Color="#31273D"/>
+      <SolidColorBrush x:Key="StudioLine" Color="#42394E"/>
+      <SolidColorBrush x:Key="StudioAccent" Color="#C9ABFF"/>
+      <SolidColorBrush x:Key="StudioSelected" Color="#392B4A"/>
+      <SolidColorBrush x:Key="StudioSelectedHover" Color="#483659"/>
+      <SolidColorBrush x:Key="AccentButtonBackground" Color="#C2A0FC"/>
+      <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#CFB4FF"/>
+      <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#B494EA"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="StudioSelected"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="StudioSelected"/>
+      <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="StudioSelectedHover"/>
+      <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="StudioAccent"/>
+      <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="StudioLine"/>
+      <StaticResource x:Key="ContentDialogBackground" ResourceKey="StudioRaised"/>
+      <StaticResource x:Key="ContentDialogTopOverlay" ResourceKey="StudioCanvas"/>
+      <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="StudioRaised"/>
+      <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="StudioRaised"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="HighContrast">
+      <SolidColorBrush x:Key="StudioCanvas" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="StudioRail" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="StudioRaised" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="StudioBubble" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="StudioLine" Color="{ThemeResource SystemColorWindowTextColor}"/>
+      <SolidColorBrush x:Key="StudioAccent" Color="{ThemeResource SystemColorHotlightColor}"/>
+      <SolidColorBrush x:Key="StudioSelected" Color="{ThemeResource SystemColorWindowColor}"/>
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

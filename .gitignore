@@ -1,0 +1,15 @@
+# .NET and Visual Studio
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+[Aa]rtifacts/
+[Pp]ublish/
+
+# Local Orche state and developer configuration
+workbench.db
+workbench.db-*
+.env
+.env.local
+AGENTS.local.md
