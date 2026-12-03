@@ -119,11 +119,49 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var chooser=new FolderPicker();chooser.FileTypeFilter.Add("*");
-            InitializeWithWindow.Initialize(chooser,WindowNative.GetWindowHandle(this));
-            var folder=await chooser.PickSingleFolderAsync();if(folder!=null)OpenPath(folder.Path);
+            var folder=await PickProjectFolder();
+            if(folder!=null)OpenPath(folder.Path);
         }
         catch(Exception ex){Notify(ex.Message);}
+    }
+    private async Task<StorageFolder?> PickProjectFolder(string? commitLabel=null)
+    {
+        var chooser=new FolderPicker();
+        chooser.FileTypeFilter.Add("*");
+        if(commitLabel!=null)chooser.CommitButtonText=commitLabel;
+        InitializeWithWindow.Initialize(chooser,WindowNative.GetWindowHandle(this));
+        return await chooser.PickSingleFolderAsync();
+    }
+    private bool ProjectIsRunning(string project)=>StringComparer.OrdinalIgnoreCase.Equals(running?.Project,project);
+    private void ProjectMenuOpening(object sender,object args)
+    {
+        var menu=(MenuFlyout)sender;
+        var item=(MenuFlyoutItem)menu.Items[0];
+        var project=menu.Target?.Tag as string;
+        item.Tag=project;
+        item.IsEnabled=project!=null && !ProjectIsRunning(project);
+        ToolTipService.SetToolTip(item,item.IsEnabled?null:"작업이 끝나면 폴더를 다시 연결할 수 있습니다.");
+    }
+    private async void ReconnectProjectClicked(object sender,RoutedEventArgs e)
+    {
+        if(sender is FrameworkElement {Tag:string project})await ReconnectProjectFolder(project);
+    }
+    private async Task ReconnectProjectFolder(string project)
+    {
+        if(ProjectIsRunning(project))return;
+        try
+        {
+            var folder=await PickProjectFolder("다시 연결");
+            if(folder==null || closing)return;
+            if(ProjectIsRunning(project)){Notify("작업이 끝나면 폴더를 다시 연결할 수 있습니다.");return;}
+            bool updateCurrent=StringComparer.OrdinalIgnoreCase.Equals(current?.Project,project);
+            int count=store.ReconnectProject(chats,project,folder.Path);
+            if(count==0)return;
+            DrawList();
+            if(updateCurrent)UpdateProjectHeading();
+            Notify($"{PName(folder.Path)} 폴더에 대화 {count}개를 다시 연결했습니다.");
+        }
+        catch(Exception ex){if(!closing)Notify(ex.Message);}
     }
     private void OpenPath(string path)
     {
@@ -145,8 +183,6 @@ public sealed partial class MainWindow : Window
     {
         if(current!=null)store.Save(current);
         current=c;selectedWorker=null;inspectedRequest=null;expanded.Clear();openWorkLogs.Clear();
-        ToolTipService.SetToolTip(ComposerProject,c?.Project);
-        ComposerProject.Visibility=ToVisibility(c!=null);
         followTranscriptEnd=true;lastTranscriptOffset=0;
         jumpTarget=null;
         followLatest=true;detailMode=0;detailsOpen=false;
@@ -189,7 +225,7 @@ public sealed partial class MainWindow : Window
                 if(rows.Count>0)groups.Add(rows);
             }
             if(threadGroups.Source is not List<SidebarGroup> old || old.Count!=groups.Count ||
-                !old.Zip(groups).All(pair=>pair.First.SequenceEqual(pair.Second)))
+                !old.Zip(groups).All(pair=>pair.First.Project==pair.Second.Project && pair.First.SequenceEqual(pair.Second)))
             {
                 threadGroups.Source=groups;
                 ThreadList.ItemsSource=threadGroups.View;

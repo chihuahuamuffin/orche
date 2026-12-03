@@ -68,6 +68,8 @@ public sealed class WorkbenchRunner
             chat.Messages.Add(new(author, kind, text, session) { Model = model }); changed(chat);
         }
         var priorStatus = chat.Status;
+        var previousProject = chat.ReconnectedFrom;
+        chat.PrepareReconnectedWorkspace();
         // After an interruption the worker may already have touched disk. Keep its last assignment and any undelivered report.
         var previousRequest = chat.Messages.LastOrDefault(m => m.IsRequest);
         var recovery = priorStatus is "실패" or "중지됨" or "중단됨" or "미해결"
@@ -120,6 +122,8 @@ public sealed class WorkbenchRunner
             var instructions = Contract + "\n선택된 지휘 모델: " + coordinator.Name + " / 작업 모델: " + worker.Name;
             string next = instructions + "\n새 사용자 요청:\n" + message + "\n대상 프로젝트: " + chat.Project +
                 "\n작업 공간 수정 허용: " + allowWrite;
+            if (previousProject != null && !StringComparer.OrdinalIgnoreCase.Equals(previousProject,chat.Project))
+                next += "\n프로젝트 폴더가 다시 연결되었습니다. 이전 대화의 경로를 사용하기 전에 현재 대상 프로젝트에서 파일과 작업 상태를 확인하세요.";
             if (recovery.Length > 0) next += "\n다음은 이전 실행이 중단될 때의 기록입니다. 새 요청이 작업 재개를 요구하면 기존 변경과 마지막 작업 결과를 확인하세요:\n" + recovery;
             if (ledger != null) next += "\n중단된 실행 명세와 검증 의무를 계속 사용하세요.\n" + JsonSerializer.Serialize(new { ledger.Goal, ledger.Criteria, ledger.NeedsReview, ledger.Failures, ledger.Unresolved });
             if (Pending().Length > 0) next += "\n이전 수정안:\n" + EditManifest(Pending());

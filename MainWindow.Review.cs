@@ -116,14 +116,20 @@ public sealed partial class MainWindow
         }
         return $"검증 보고 {reviews.Count}건";
     }
-    private void DrawCurrent()
+    private void UpdateProjectHeading()
     {
         ProjectName.Text=current==null?App.DisplayName:PName(current.Project);
         ChatTitle.Text=current?.Title??"프로젝트 열기";
-        UpdateModelButton(ComposeTools.ActualWidth);
         Title=current==null?App.DisplayName:ProjectName.Text+" / "+ChatTitle.Text+" · "+App.DisplayName;
         ToolTipService.SetToolTip(ProjectName,current?.Project);
+        ToolTipService.SetToolTip(ComposerProject,current?.Project);
+        ComposerProject.Visibility=ToVisibility(current!=null);
         ToolTipService.SetToolTip(ChatTitle,ChatTitle.Text);
+    }
+    private void DrawCurrent()
+    {
+        UpdateProjectHeading();
+        UpdateModelButton(ComposeTools.ActualWidth);
         bool empty=current==null || current.Messages.Count==0;
         Welcome.Visibility=ToVisibility(empty);WelcomeOpen.Visibility=ToVisibility(current==null);
         WelcomeTitle.Text=current==null?"어느 프로젝트에서 작업할까요?":"어떤 작업을 맡길까요?";

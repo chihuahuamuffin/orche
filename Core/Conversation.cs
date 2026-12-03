@@ -54,6 +54,7 @@ public sealed class Conversation
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Project { get; set; } = "";
+    public string? ReconnectedFrom { get; set; }
     public string Title { get; set; } = "새 대화";
     public string Status { get; set; } = "대기";
     public DateTimeOffset CreatedAt { get; set; }
@@ -64,6 +65,20 @@ public sealed class Conversation
     public List<ChatLine> Messages { get; set; } = [];
     public List<Attachment> DraftFiles { get; set; } = [];
     public string Draft { get; set; } = "";
+
+    internal void PrepareReconnectedWorkspace()
+    {
+        string? previous=ReconnectedFrom;
+        if(previous==null)return;
+        ReconnectedFrom=null;
+        if(StringComparer.OrdinalIgnoreCase.Equals(previous,Project))return;
+        foreach(var run in Messages.Select(m=>m.Run).OfType<RunLedger>().Where(run=>!run.Closed))
+        {
+            if(run.Changelist is int cl)run.Amendments.Add($"이전 작업 폴더 {previous}의 Perforce CL {cl}");
+            run.Changelist=null;
+            run.Invalidate();
+        }
+    }
 
     public void EndOpenWorkers(string status,string reason)
     {
@@ -132,6 +147,35 @@ public sealed class ConversationStore : IDisposable
         cmd.Parameters.AddWithValue("$time",DateTimeOffset.UtcNow.ToString("O"));
         cmd.Parameters.AddWithValue("$doc",JsonSerializer.Serialize(chat));
         cmd.ExecuteNonQuery();
+    }
+    public int ReconnectProject(IReadOnlyList<Conversation> chats,string project,string destination)
+    {
+        destination=Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        if(!Directory.Exists(destination))throw new DirectoryNotFoundException(destination);
+        if(StringComparer.OrdinalIgnoreCase.Equals(project,destination))return 0;
+        var affected=chats.Where(c=>StringComparer.OrdinalIgnoreCase.Equals(c.Project,project)).ToArray();
+        using var transaction=db.BeginTransaction();
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=transaction;
+        cmd.CommandText="""
+            UPDATE chats SET document=json_set(document,
+                '$.ReconnectedFrom',coalesce(json_extract(document,'$.ReconnectedFrom'),json_extract(document,'$.Project')),
+                '$.Project',$path) WHERE id=$id
+            """;
+        cmd.Parameters.AddWithValue("$path",destination);
+        var id=cmd.Parameters.Add("$id",SqliteType.Text);
+        foreach(var chat in affected)
+        {
+            id.Value=chat.Id;
+            if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("다시 연결할 대화 기록을 찾을 수 없습니다.");
+        }
+        transaction.Commit();
+        foreach(var chat in affected)
+        {
+            chat.ReconnectedFrom??=chat.Project;
+            chat.Project=destination;
+        }
+        return affected.Length;
     }
     public void Dispose() => db.Dispose();
 }

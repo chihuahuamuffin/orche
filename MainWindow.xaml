@@ -142,7 +142,18 @@
                   <Grid Margin="4,8,0,4" ColumnSpacing="6">
                     <Grid.Resources><Style TargetType="TextBlock"><Setter Property="FontSize" Value="14"/></Style></Grid.Resources>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Project}"/>
+                    <Button Style="{StaticResource QuietButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                            Padding="2,0" MinWidth="0" Tag="{Binding Project}" ContextFlyout="{Binding Flyout, RelativeSource={RelativeSource Self}}"
+                            AutomationProperties.Name="{Binding Name}" ToolTipService.ToolTip="{Binding Project}">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                      <Button.Flyout>
+                        <MenuFlyout Opening="ProjectMenuOpening">
+                          <MenuFlyoutItem Text="프로젝트 폴더 다시 연결…" Click="ReconnectProjectClicked">
+                            <MenuFlyoutItem.Icon><SymbolIcon Symbol="Folder"/></MenuFlyoutItem.Icon>
+                          </MenuFlyoutItem>
+                        </MenuFlyout>
+                      </Button.Flyout>
+                    </Button>
                     <Button Grid.Column="1" Style="{StaticResource QuietButton}" Content="＋" Tag="{Binding Project}" Click="NewProjectChat" AutomationProperties.Name="{Binding NewLabel}" ToolTipService.ToolTip="새 대화 · 현재 프로젝트에서 Ctrl+N"/>
                   </Grid>
                 </DataTemplate>
