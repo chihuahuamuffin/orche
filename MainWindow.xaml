@@ -172,14 +172,10 @@
               </Flyout></Button.Flyout>
             </Button>
           </Grid>
-        <Grid x:Name="ComposerProject" Margin="4,0" ColumnSpacing="8" Visibility="Collapsed" ToolTipService.ToolTip="{Binding Project}">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <TextBlock Text="대상 프로젝트" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-          <TextBlock x:Name="ComposerProjectName" Grid.Column="1" MaxWidth="160" Text="{Binding Text, ElementName=ProjectName}"
-                     FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-          <TextBlock x:Name="ComposerProjectPath" Grid.Column="2" Text="{Binding Project}" FontSize="12" VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-        </Grid>
+        <TextBlock x:Name="ComposerProject" Margin="4,0" HorizontalAlignment="Left" FontSize="12"
+                   TextTrimming="CharacterEllipsis" Visibility="Collapsed">
+          <Run Text="대상 프로젝트&#x2002;" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/><Run FontWeight="SemiBold" Text="{Binding Text, ElementName=ProjectName}"/>
+        </TextBlock>
         <Border x:Name="ComposeBox" HorizontalAlignment="Stretch" Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}" BorderThickness="1" CornerRadius="10" Padding="12,8" AllowDrop="True" DragOver="DragFiles" Drop="DropFiles">
           <StackPanel Spacing="4">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="DraftAttachments" Orientation="Horizontal" Spacing="5"/></ScrollViewer>
