@@ -28,7 +28,8 @@ public sealed class WorkbenchRunner
         병렬 결정 형식: {"action":"parallel","report":"목표와 분담 이유","tasks":[{"title":"짧고 고유한 역할명","action":"inspect","task":"대상, 완료 기준, 보고할 근거"}]}
         한 묶음에 서로 독립적인 2~9개 작업을 배정하세요. 선행 결과에 의존하는 작업은 다음 묶음에 맡기세요. 주 구현 작업과 독립 읽기 조사는 병렬로 배정할 수 있습니다. 최종 검증은 적용 후 별도 세션으로 맡기세요. 여러 edit을 함께 실행할 때 각각의 paths에 서로 겹치지 않는 담당 파일의 프로젝트 상대 경로를 넣으세요.
         병렬 edit은 세션별 별도 폴더에서 수정안을 작성합니다. staged에 결과가 있으면 {"action":"integrate","report":"통합 계획","task":"반영할 범위와 검증 조건"}으로 실제 프로젝트에 통합한 뒤 독립 review를 맡기세요.
-        첫 edit 또는 edit을 포함한 parallel 결정에 criteria:[{"id":"stable-id","kind":"review 또는 command","method":"독립 검증법 또는 정확한 실행 명령","required":true}]를 넣으세요. 빌드·테스트는 command로, 의미 판정은 review로 지정하세요. 먼저 inspect로 대상 경로와 명령을 알아봐도 됩니다. 단일 edit에도 paths 배열이 필요합니다. 쓰기는 격리된 프로젝트에서만 진행됩니다.
+        첫 edit 또는 edit을 포함한 parallel 결정에 criteria:[{"id":"stable-id","kind":"review 또는 command","method":"독립 검증법 또는 정확한 실행 명령","required":true}]를 넣으세요. 빌드·테스트는 command로, 의미 판정은 review로 지정하세요. 먼저 inspect로 대상 경로와 명령을 알아봐도 됩니다. edit의 paths에는 수정할 개별 파일만 넣으세요. 앱은 그 파일만 별도 폴더에 준비하며 작업자는 나머지 문맥을 원본 프로젝트에서 읽을 수 있습니다.
+        review는 기본적으로 원본 프로젝트에서 읽기 전용으로 검증합니다. 전체 빌드·테스트는 원본에서 실행하고 출력 및 중간 산출물은 환경변수 ORCHE_VERIFY_OUTPUT의 전용 폴더로 보내도록 처음부터 검증 명령을 정하세요. 예를 들어 .NET SDK의 PowerShell 명령은 dotnet build --artifacts-path "$env:ORCHE_VERIFY_OUTPUT" 입니다. 소수의 입력 파일만으로 완전히 재현되는 명령을 별도 쓰기 가능한 폴더에서 검증할 때만 review의 paths에 스크립트와 필요한 개별 입력 파일을 명시하세요. 프로젝트 전체를 복사하거나 동기화하지 마세요.
         독립 구현은 optional:false, 경쟁 대안이나 선택적 개선은 optional:true입니다. 진행 중 요구가 달라져 RequiresSelection이 표시된 수정안은 최신 사용자 지시와 대조한 뒤 명시적으로 채택하거나 폐기하세요. 대안은 같은 경로를 시도할 수 있습니다. integrate의 proposalIds로 채택한 Id만 적용하고, 나머지는 discard 또는 defer와 함께 proposalIds 및 이유를 report로 전달하세요. 이미 반영된 단일 수정은 다시 통합하지 마세요. 충돌하면 현재 파일을 읽어 새 수정안을 만들고 기존 충돌을 어떻게 해결했는지 설명하세요. 대체 적용 뒤 supersede와 proposalIds:[기존 충돌 Id,반영된 새 Id]로 연결하고 재검증하세요.
         사용자의 실제 후속 지시로 목표가 달라졌다면 amend와 criteria 및 reason으로 검증 기준을 갱신하고 재검증하세요. 실패만으로 기준을 낮추지 마세요.
         각 보고의 근거·불일치·실패를 대조해 중앙 대화에 하나의 한국어 결론을 내세요. 실패한 작업은 같은 title로 재시도하거나 남은 한계를 blocked로 보고하세요.
@@ -88,27 +89,25 @@ public sealed class WorkbenchRunner
             {
                 var earlier = chat.Messages.Skip(chat.Messages.IndexOf(last) + 1).TakeWhile(m => m != request);
                 if (earlier.Any(m => m.IsEditAssignment || m.Workers?.Any(j => j.Action == "edit") == true))
+                {
                     last.Run = ledger = new() { Goal = last.Text, NeedsReview = true, Criteria = [new("recovered-edit", "review", "중단된 수정의 실제 반영 상태와 원 요청을 독립 검증")] };
+                    foreach(var line in earlier)line.RunId ??= ledger.Id;
+                }
             }
         }
         request.RunId = ledger?.Id;
-        IEnumerable<string> AssignedPaths() => chat.Messages.Where(m => m.RunId == ledger?.Id)
+        IEnumerable<string> VerificationPaths() => chat.Messages.Where(m => m.RunId == ledger?.Id)
             .SelectMany(m => m.Workers ?? []).Concat(ledger?.Attempts ?? [])
-            .Where(j => j.Action == "edit").SelectMany(j => j.Paths ?? []).Distinct(StringComparer.OrdinalIgnoreCase);
+            .Where(j => j.Action is "edit" or "review").SelectMany(j => j.Paths ?? []).Distinct(StringComparer.OrdinalIgnoreCase);
         var workspace = new ProjectWorkspace(chat.Project, stateDirectory);
         bool detected = false;
         async Task Detect() { if (!detected) { await workspace.Detect(ct); detected = true; } }
         void Save() => changed(chat);
         WorkerRun[] Pending() => chat.Messages.SelectMany(m => m.Workers ?? []).Concat(ledger?.Attempts ?? [])
             .Where(j => j.MergeStatus is "pending" or "conflict").DistinctBy(j => j.Id).ToArray();
-        WorkspaceSnapshot? baseline = null;
-        bool attemptedBaseline = false;
-        async Task Baseline()
-        {
-            if (attemptedBaseline) return;
-            attemptedBaseline = true;
-            baseline = await WorkspaceSnapshot.CaptureAsync(chat.Project, ct);
-        }
+        var baseline = new WorkspaceSnapshot();
+        ProjectReviewWatch? reviewWatch=null;
+        if(ledger?.Evidence.Count>0)ledger.Invalidate(); // A stopped run could not observe intervening changes.
         string step = coordinator.Name + " 연결";
         try
         {
@@ -252,8 +251,8 @@ public sealed class WorkbenchRunner
                         else if (ledger?.Criteria is { Length: > 0 })
                         {
                             await Detect();
-                            var fingerprint = await workspace.Fingerprint(ct, AssignedPaths());
-                            var missing = ledger.Missing(fingerprint).ToArray();
+                            var fingerprint = await workspace.Fingerprint(ct, VerificationPaths());
+                            var missing = ledger.Missing(reviewWatch?.Stamp(fingerprint) ?? fingerprint).ToArray();
                             if (missing.Length > 0) invalid = "현재 파일에서 확인해야 할 기준: " + string.Join(", ", missing);
                         }
                     }
@@ -307,13 +306,17 @@ public sealed class WorkbenchRunner
                 bool review = jobs.Any(j => j.Action == "review");
                 if (writes && review) { next = instructions + "\n독립 검증은 적용 후에 실행하세요."; if (++corrections >= 3) throw new InvalidDataException("검증 순서 오류"); continue; }
                 if (writes || integrates || review && ledger.Criteria.Length > 0) await Detect();
-                string? reviewedState = review && ledger.Criteria.Length > 0 ? await workspace.Fingerprint(ct, AssignedPaths()) : null;
+                var reviewPaths = review ? VerificationPaths().Concat(jobs.Where(j=>j.Action=="review").SelectMany(j=>j.Paths??[])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [];
+                if(review && ledger.Criteria.Length>0)reviewWatch ??= new ProjectReviewWatch(chat.Project,stateDirectory);
+                string? reviewContents=review && ledger.Criteria.Length>0 ? await workspace.Fingerprint(ct,reviewPaths) : null;
+                string? reviewedState=reviewContents==null ? null : reviewWatch!.Stamp(reviewContents);
                 step = integrates ? "수정안 통합" : parallel ? $"{worker.Name} · {jobs.Length}개 세션" : worker.Name + " · " + Phase(jobs[0].Action);
                 if (!Directory.Exists(chat.Project)) throw new DirectoryNotFoundException(chat.Project);
                 if (writes || integrates)
                 {
                     ledger.Invalidate(); ledger.Writes++; Save(); // Durable before any process can write.
-                    await Baseline();
+                    var edits=integrates?selected:jobs.Where(j=>j.Action=="edit");
+                    await baseline.IncludeAsync(chat.Project,edits.SelectMany(j=>j.Paths??[]),ct);
                 }
                 ledger.Assignments += jobs.Length;
                 workers += jobs.Length;
@@ -352,17 +355,28 @@ public sealed class WorkbenchRunner
                             if (jobs[i].Action == "edit")
                             {
                                 await workspace.Prepare(jobs[i], ct);
-                                briefs[i] += "\n현재 폴더는 실제 작업 파일을 반영한 독립 사본입니다. 담당 파일만 수정하세요. Git 인덱스와 Perforce CL은 Orche가 관리합니다.";
+                                briefs[i] += "\n현재 폴더에는 담당 파일의 작업본만 있습니다. 추가 문맥, 저장소 지침, Git 상태는 다음 원본 프로젝트에서 읽으세요: " + chat.Project +
+                                    "\n담당 파일은 현재 폴더의 동일 상대 경로에서 수정하세요. 프로젝트 전체 복사나 동기화는 필요 없습니다. Git 인덱스와 Perforce CL은 Orche가 관리합니다.";
                             }
-                            if (jobs[i].Action == "review" && ledger.Criteria.Any(c => c.Kind == "command"))
+                            if (jobs[i].Action == "review" && jobs[i].Paths is {Length:>0} && ledger.Criteria.Any(c => c.Kind == "command"))
                             {
                                 var job = jobs[i];
-                                await workspace.Prepare(job, ct, AssignedPaths());
+                                await workspace.Prepare(job, ct, reviewPaths);
                                 var copy = workspace.ValidationCopy(job);
-                                if (await copy.Fingerprint(ct, AssignedPaths()) != reviewedState) throw new IOException("검증용 사본과 대상 프로젝트 상태가 다릅니다.");
+                                if (await copy.Fingerprint(ct, reviewPaths) != reviewContents) throw new IOException("검증 입력 파일과 대상 프로젝트 상태가 다릅니다.");
                                 reviewCopies[job.Id] = copy; job.IsolatedCheck = true;
-                                briefs[i] += "\n현재 폴더는 방금 적용된 원본과 내용이 같은 독립 검증용 사본입니다. 계획한 명령을 여기서 실행하세요. 빌드 산출물을 생성할 수 있으며 소스는 수정하지 마세요.";
+                                briefs[i] += "\n현재 폴더에는 명시한 검증 입력과 수정 대상 파일만 있습니다. 계획한 명령을 여기서 실행하세요. 누락된 의존성으로 검사가 생략되면 unverified로 보고하세요. 빌드 산출물을 생성할 수 있으며 소스는 수정하지 마세요.";
                             }
+                            else if(jobs[i].Action=="review" && ledger.Criteria.Any(c=>c.Kind=="command"))
+                            {
+                                var job=jobs[i];
+                                await workspace.Prepare(job,ct);
+                                job.ReviewProject=chat.Project;
+                                briefs[i]+="\n지정된 모든 명령의 작업 디렉터리(workdir)를 원본 프로젝트 "+chat.Project+" 로 설정하세요. "+
+                                    "원본은 읽기 전용이고, 쓰기 가능한 빌드 출력 폴더 ORCHE_VERIFY_OUTPUT은 "+job.WorkingDirectory+" 입니다. "+
+                                    "프로젝트 지침도 원본에서 읽으세요. 실제로 실행하지 못한 검사는 unverified로 보고하세요.";
+                            }
+                            else if(jobs[i].Action=="review")briefs[i]+="\n원본 프로젝트에서 읽기 전용으로 검증하세요. 실제로 실행하지 못한 검사는 unverified로 보고하세요.";
                             if (jobs[i].Action == "review" && ledger.Criteria.Length > 0)
                                 briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. command는 정확한 명령을 프로젝트 루트에서 실행하세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
                         }
@@ -388,9 +402,9 @@ public sealed class WorkbenchRunner
                             }
                             if (success && job.Action == "review" && evidence.Checks is { Length: > 0 } && reviewedState != null)
                             {
-                                if (reviewCopies.TryGetValue(job.Id, out var copy) && await copy.Fingerprint(ct, AssignedPaths()) != reviewedState)
+                                if (reviewCopies.TryGetValue(job.Id, out var copy) && await copy.Fingerprint(ct, reviewPaths) != reviewContents)
                                     evidence.Checks = evidence.Checks.Select(c => new ReviewCheck(c.Criterion, "unverified", "검증용 사본의 입력 파일이 변경되었습니다.")).ToArray();
-                                if (reviewRevision == control.Revision) ledger.Record(ev.Answer!, evidence.Checks, reviewedState, job.WorkingDirectory ?? chat.Project);
+                                if (reviewRevision == control.Revision) ledger.Record(ev.Answer!, evidence.Checks, reviewedState, job.ReviewProject ?? job.WorkingDirectory ?? chat.Project);
                                 evidence.Checks = evidence.Checks.Select(c => ledger.Evidence.LastOrDefault(e => e.Id == c.Criterion && e.State == reviewedState) is { } observed ?
                                     new ReviewCheck(c.Criterion, observed.Status, observed.Evidence) : c).ToArray();
                             }
@@ -416,10 +430,9 @@ public sealed class WorkbenchRunner
                     finally { foreach (var j in jobs.Where(j => j.WorkingDirectory != null)) await workspace.Release(j); }
                 }
                 ct.ThrowIfCancellationRequested();
-                if ((writes || integrates) && baseline != null)
+                if (writes || integrates)
                 {
-                    var latest = await WorkspaceSnapshot.CaptureAsync(chat.Project, ct);
-                    request.Changes = baseline.Compare(latest); Save();
+                    request.Changes = await baseline.CompareCurrent(chat.Project, ct); Save();
                 }
                 foreach (var check in ReviewCheck.Latest(reports))
                 {
@@ -431,7 +444,7 @@ public sealed class WorkbenchRunner
                     if (reviewedState == null) ledger.NeedsReview = false;
                     else
                     {
-                        var now = await workspace.Fingerprint(ct, AssignedPaths());
+                        var now = reviewWatch!.Stamp(await workspace.Fingerprint(ct, reviewPaths));
                         ledger.NeedsReview = now != reviewedState || ledger.Missing(now).Any();
                     }
                 }
@@ -460,6 +473,7 @@ public sealed class WorkbenchRunner
             if (ct.IsCancellationRequested) { chat.Status = "중지됨"; Add("실행기", "중지", step + " 중에 중지했습니다."); }
             else { chat.Status = "실패"; Add("실행기", "오류", step + " 단계에서 중단했습니다.\n" + ex.Message); }
         }
+        finally {reviewWatch?.Dispose();}
     }
     private sealed record ActiveDecision(string Action, string? WorkerId, string? Message, string? Report);
     private static string EditManifest(IEnumerable<WorkerRun> jobs) =>
@@ -468,7 +482,8 @@ public sealed class WorkbenchRunner
     private static string WorkerBrief(WorkerRun job, ChangeSet? changes, HashSet<string> unresolved)
     {
         var brief = job.Task + "\n작업을 직접 수행한 뒤 사용자에게 한국어로 근거와 결과, 남은 문제가 있으면 그것을 간결히 보고하세요. 다른 에이전트에게 재위임하지 마세요.";
-        if (job.Paths is { Length: > 0 }) brief += "\n같은 폴더에서 다른 세션이 작업 중입니다. 담당 경로만 수정하세요: " + string.Join(", ", job.Paths) + ". 다른 파일 수정이 필요하면 보고하세요.";
+        if (job.Action=="edit" && job.Paths is { Length: > 0 }) brief += "\n담당 경로만 수정하세요: " + string.Join(", ", job.Paths) + ". 다른 파일 수정이 필요하면 보고하세요.";
+        if (job.Action=="review" && job.Paths is { Length: > 0 }) brief += "\n검증 입력 파일: " + string.Join(", ", job.Paths);
         bool review = job.Action == "review";
         if (review && changes is { State: "captured" } delta)
         {

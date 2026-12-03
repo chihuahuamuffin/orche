@@ -17,6 +17,7 @@ public sealed class WorkspaceSnapshot
         ".yaml",".yml",".csproj",".props",".targets",".shader",".hlsl",".uxml",".uss",".lua",".java",".kt",".rs",".go",".ps1"};
     private readonly Dictionary<string,Entry> entries = new(Names);
     private readonly HashSet<string> inaccessible = new(Names);
+    private readonly HashSet<string> sampled = new(Names);
     private bool enumerationStopped;
     private long retained;
     private const long TextBudget = 64L*1024*1024;
@@ -32,6 +33,32 @@ public sealed class WorkspaceSnapshot
 
     public static Task<WorkspaceSnapshot> CaptureAsync(string root,CancellationToken token) =>
         Task.Run(()=>Capture(Path.GetFullPath(root),token),token);
+
+    // Capture each assigned file just before it first enters this request, including absent files.
+    internal Task IncludeAsync(string root,IEnumerable<string> paths,CancellationToken token)
+    {
+        var names=paths.ToArray();
+        return Task.Run(()=>
+        {
+            foreach(string name in names)
+            {
+                token.ThrowIfCancellationRequested();
+                string file=ProjectWorkspace.Resolve(root,name);
+                string key=Path.GetRelativePath(root,file);
+                if(!sampled.Add(key))continue;
+                try { entries[key]=Read(new FileInfo(file)); }
+                catch(FileNotFoundException){}
+                catch(DirectoryNotFoundException){}
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){inaccessible.Add(key);}
+            }
+        },token);
+    }
+    internal async Task<ChangeSet> CompareCurrent(string root,CancellationToken token)
+    {
+        var current=new WorkspaceSnapshot();
+        await current.IncludeAsync(root,sampled,token);
+        return Compare(current);
+    }
 
     private static WorkspaceSnapshot Capture(string root,CancellationToken token)
     {

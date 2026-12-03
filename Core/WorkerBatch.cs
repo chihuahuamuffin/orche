@@ -19,6 +19,7 @@ public sealed class WorkerRun : INotifyPropertyChanged
     public string? WorkingDirectory { get; set; }
     public ProposalFile[]? Manifest { get; set; }
     internal bool IsolatedCheck { get; set; }
+    internal string? ReviewProject { get; set; }
     public bool GitWorktree { get; set; }
     public bool Optional { get; init; }
     public bool RequiresSelection { get; set; }
@@ -51,28 +52,25 @@ internal static class WorkerBatch
                 j.Action is not ("inspect" or "edit" or "review") || !titles.Add(j.Title.Trim()))
                 return "작업마다 구별되는 title, action(inspect/edit/review), 구체적인 task를 지정하세요.";
         }
-        if(!jobs.Any(j=>j.Action=="edit"))return null;
-        if(!allowWrite)return "사용자가 읽기 전용으로 설정했습니다. 파일 수정은 실행할 수 없습니다.";
+        if(!allowWrite && jobs.Any(j=>j.Action=="edit"))return "사용자가 읽기 전용으로 설정했습니다. 파일 수정은 실행할 수 없습니다.";
         var assigned=new List<string>();
-        foreach(var j in jobs.Where(j=>j.Action=="edit"))
+        foreach(var j in jobs.Where(j=>j.Action is "edit" or "review"))
         {
-            if(j.Paths is not {Length:>0})return "수정할 파일의 프로젝트 상대 경로를 paths에 지정하세요.";
+            if(j.Paths is not {Length:>0})
+            {
+                if(j.Action=="edit")return "수정할 파일의 프로젝트 상대 경로를 paths에 지정하세요.";
+                continue;
+            }
             var own=new List<string>();
             foreach(var path in j.Paths)
             {
                 if(string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path))return "담당 경로는 프로젝트 안의 상대 경로여야 합니다.";
-                var segments=path.Replace('\\','/').TrimEnd('/').Split('/');
-                if(segments.Any(s=>s.Length==0 || s is "." or ".." || s.EndsWith('.') || s.EndsWith(' ') || s.IndexOfAny(Path.GetInvalidFileNameChars())>=0))
-                    return "담당 경로에 와일드카드, 상위 경로, 빈 경로를 쓸 수 없습니다.";
-                string full=project;
-                foreach(var segment in segments)
-                {
-                    full=Path.Combine(full,segment);
-                    if((File.Exists(full) || Directory.Exists(full)) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
-                        return "연결 경로는 수정 대상으로 지정할 수 없습니다.";
-                }
-                if(Directory.Exists(full))return "병렬 수정의 paths에는 디렉터리 대신 작성할 파일들을 지정하세요.";
-                var normalized=string.Join('/',segments)+"/";
+                string full;
+                try { full=ProjectWorkspace.Resolve(project,path); }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return ex.Message;}
+                if(Directory.Exists(full))return "paths에는 개별 파일을 지정하세요.";
+                if(j.Action=="review")continue;
+                var normalized=path.Replace('\\','/')+"/";
                 if(!j.Optional && assigned.Any(other=>other.StartsWith(normalized,StringComparison.OrdinalIgnoreCase) || normalized.StartsWith(other,StringComparison.OrdinalIgnoreCase)))
                     return "병렬 수정의 담당 경로가 겹칩니다. 범위를 나누거나 순서대로 맡기세요.";
                 own.Add(normalized);
@@ -99,7 +97,7 @@ internal static class WorkerBatch
                 await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)));
                 control.Active[job.Id]=turn;
                 WorkerAnswer answer;
-                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck,model,files,group.Token);}
+                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,model,files,group.Token,job.ReviewProject);}
                 finally{control.Active.TryRemove(job.Id,out _);}
                 Send(new(index,Answer:answer));
             }

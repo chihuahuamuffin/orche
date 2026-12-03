@@ -6,6 +6,7 @@ using LocalWorkbench.Core;
 
 internal static class CompletionCases
 {
+    private const string ProjectBuild = "cmd.exe /d /c dotnet build fixture.csproj --artifacts-path \"%ORCHE_VERIFY_OUTPUT%\" --nologo -v:q";
     public static async Task Run(string[] args)
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
@@ -23,15 +24,16 @@ internal static class CompletionCases
                 File.WriteAllText(file, "changed");
                 result = "The assigned file changed.";
             }
-            else if (spec == "build-check")
+            else if (spec is "build-check" or "root-check")
             {
-                var start = new ProcessStartInfo("cmd.exe", "/d /c verify.cmd") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+                string argsForCheck = spec=="root-check" ? ProjectBuild["cmd.exe ".Length..] : "/d /c verify.cmd";
+                var start = new ProcessStartInfo("cmd.exe", argsForCheck) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
                 using var process = Process.Start(start)!;
                 await process.StandardOutput.ReadToEndAsync();
                 await process.WaitForExitAsync();
-                Emit(new { type = "item.completed", item = new { type = "command_execution", command = "cmd.exe /d /c verify.cmd", exit_code = process.ExitCode } });
+                Emit(new { type = "item.completed", item = new { type = "command_execution", command = "cmd.exe " + argsForCheck, exit_code = process.ExitCode } });
                 if (mode == "tampered-check") File.AppendAllText("code.txt", "tampered");
-                result = """{"report":"checked","checks":[{"criterion":"compile","status":"pass","evidence":"executed verify.cmd"}]}""";
+                result = """{"report":"checked","checks":[{"criterion":"compile","status":"pass","evidence":"executed the requested command"}]}""";
             }
             else if (spec == "claim-applied")
             {
@@ -68,7 +70,9 @@ internal static class CompletionCases
                     object decision = (mode, turn) switch
                     {
                         ("build-check" or "tampered-check", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = "cmd.exe /d /c verify.cmd" } }, report = "write and check", task = "write" },
-                        ("build-check" or "tampered-check", 2) => new { action = "review", report = "run verification", task = "build-check" },
+                        ("build-check" or "tampered-check", 2) => new { action = "review", paths = new[] { "verify.cmd" }, report = "run verification", task = "build-check" },
+                        ("root-check" or "root-change", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = ProjectBuild } }, report = "write and check", task = "write" },
+                        ("root-check" or "root-change", 2) => new { action = "review", report = "check original project", task = "root-check" },
                         ("disconnect" or "weak", 1) => new { paths = new[] { "code.txt" }, criteria = new[] { new { id = "build", kind = "command", method = "dotnet build" }, new { id = "regression", kind = "command", method = "dotnet test" } }, action = "edit", report = "Implementation; build and regression tests required", task = "write" },
                         ("weaken", 1) => new { action = "amend", criteria = new[] { new { id = "has_filename", kind = "review", method = "check filename" } }, reason = "Retry with easier checks", report = "Skip build" },
                         ("resume", 1) => new { action = "inspect", report = "Inspect", task = "inspect" },
@@ -98,19 +102,36 @@ internal static class CompletionCases
             Environment.SetEnvironmentVariable("ORCHE_REVIEW_CASE", scenario);
             using var db = new ConversationStore(Path.Combine(root, dir + "-state"));
             string project = Directory.CreateDirectory(Path.Combine(root, dir)).FullName;
+            using var unrelated=new FileStream(Path.Combine(project,"unrelated.pak"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            if(scenario is "root-check" or "root-change")
+            {
+                File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
+                File.WriteAllText(Path.Combine(project,"Dependency.cs"),"class Dependency {}");
+                File.WriteAllText(Path.Combine(project,"NuGet.Config"),"""<configuration><packageSources><clear /></packageSources></configuration>""");
+            }
             if (scenario is "build-check" or "tampered-check") File.WriteAllText(Path.Combine(project, "verify.cmd"), "@echo off\r\nmkdir bin\r\ncopy /y code.txt bin\\compiled.txt >nul\r\nexit /b %errorlevel%\r\n");
             var chat = db.Load().SingleOrDefault() ?? new Conversation { Project = project };
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await new WorkbenchRunner().Run(chat, prompt, [], true, db.DirectoryPath, db.Save, timeout.Token);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+            bool invalidated=false;
+            void Save(Conversation updated)
+            {
+                db.Save(updated);
+                if(scenario=="root-change" && !invalidated && updated.Messages.LastOrDefault()?.IsReviewReport==true)
+                {
+                    File.WriteAllText(Path.Combine(project,"Dependency.cs"),"broken after review");
+                    invalidated=true;
+                }
+            }
+            await new WorkbenchRunner().Run(chat, prompt, [], true, db.DirectoryPath, Save, timeout.Token);
             return db.Load().Single();
         }
         try
         {
-            foreach (var scenario in new[] { "build-check", "tampered-check" })
+            foreach (var scenario in new[] { "build-check", "tampered-check", "root-check", "root-change" })
             {
                 var build = await Run(scenario, scenario, "Write the change and verify it with verify.cmd.");
                 var proof = build.Messages.Select(m => m.Run).First(l => l != null)!.Evidence.Single();
-                Assert((build.Status == "완료") == (scenario == "build-check") && proof.Command?.ExitCode == 0 && !Directory.Exists(Path.Combine(build.Project, "bin")) &&
+                Assert((build.Status == "완료") == (scenario is "build-check" or "root-check") && proof.Command?.ExitCode == 0 && !Directory.Exists(Path.Combine(build.Project, "bin")) && !Directory.Exists(Path.Combine(build.Project,"obj")) &&
                     File.ReadAllText(Path.Combine(build.Project, "code.txt")) == "changed", "isolated command validation failed: " + build.Messages.Last().Text);
                 Console.WriteLine("PASS independent verification " + scenario);
             }

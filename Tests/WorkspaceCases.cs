@@ -6,6 +6,36 @@ using LocalWorkbench.Core;
 
 internal static class WorkspaceCases
 {
+    internal static async Task VerifyScopedEdit(string testRoot)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(testRoot,"large-client")).FullName;
+        Directory.CreateDirectory(Path.Combine(root,"Content"));
+        string asset=Path.Combine(root,"Content","unrelated.pak");
+        using var locked=new FileStream(asset,FileMode.Create,FileAccess.ReadWrite,FileShare.None);
+        File.WriteAllText(Path.Combine(root,"target.cs"),"local edit");
+        var ws=new ProjectWorkspace(root,Path.Combine(testRoot,"large-state"));
+        await ws.Detect(default);
+        var job=new WorkerRun {Title="target",Action="edit",Task="edit",Paths=["target.cs","new.cs"]};
+        try
+        {
+            await ws.Prepare(job,default);
+            if(File.ReadAllText(Path.Combine(job.WorkingDirectory!,"target.cs"))!="local edit" ||
+                Directory.Exists(Path.Combine(job.WorkingDirectory!,"Content")))throw new Exception("Copied unrelated workspace input");
+            File.WriteAllText(Path.Combine(job.WorkingDirectory!,"new.cs"),"added");
+            await ws.Seal(job,default);
+            await ws.Apply(job,new RunLedger(),()=>{},default);
+            if(File.ReadAllText(Path.Combine(root,"new.cs"))!="added")throw new Exception("Missing scoped addition");
+            var baseline=new WorkspaceSnapshot();
+            await baseline.IncludeAsync(root,["target.cs"],default);
+            File.WriteAllText(Path.Combine(root,"target.cs"),"updated");
+            await baseline.IncludeAsync(root,["target.cs","later.cs"],default);
+            File.WriteAllText(Path.Combine(root,"later.cs"),"added later");
+            var changes=await baseline.CompareCurrent(root,default);
+            if(changes.Files.Count!=2 || !changes.Files.Any(f=>f.Patch.Contains("local edit")))throw new Exception("Lost first-touch baseline");
+        }
+        finally {await ws.Release(job);}
+        Console.WriteLine("PASS scoped edit applies with an unreadable unrelated asset");
+    }
     public static async Task Verify(string testRoot)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -27,11 +57,12 @@ internal static class WorkspaceCases
         await Run(git, "git", ["add", "source.cs"]);
         await File.WriteAllTextAsync(source, "unstaged", ct);
         await File.WriteAllTextAsync(Path.Combine(git, "local-only.cs"), "untracked", ct);
+        await File.WriteAllTextAsync(Path.Combine(git, "unassigned.dat"), "unassigned", ct);
         var ws = new ProjectWorkspace(git, Path.Combine(testRoot, "git-state")); await ws.Detect(ct);
-        var job = new WorkerRun { Title = "edit", Action = "edit", Task = "edit file", Paths = ["source.cs"] };
+        var job = new WorkerRun { Title = "edit", Action = "edit", Task = "edit file", Paths = ["source.cs","local-only.cs"] };
         await ws.Prepare(job, ct);
-        Check(job.GitWorktree && File.ReadAllText(Path.Combine(job.WorkingDirectory!, "source.cs")) == "unstaged" &&
-            File.ReadAllText(Path.Combine(job.WorkingDirectory!, "local-only.cs")) == "untracked", "Git worktree sees working copy and untracked inputs");
+        Check(!File.Exists(Path.Combine(job.WorkingDirectory!, "unassigned.dat")) && File.ReadAllText(Path.Combine(job.WorkingDirectory!, "source.cs")) == "unstaged" &&
+            File.ReadAllText(Path.Combine(job.WorkingDirectory!, "local-only.cs")) == "untracked", "Git stages only assigned paths including untracked and locally modified files");
         File.AppendAllText(Path.Combine(job.WorkingDirectory!, "source.cs"), "+worker");
         await ws.Seal(job, ct); await ws.Release(job);
         var run = new RunLedger { Criteria = [new("build", "command", "dotnet build"), new("note", "review", "optional", false)] };
@@ -48,7 +79,8 @@ internal static class WorkspaceCases
         var scoped = await ws.Fingerprint(ct, ["local.cfg"]);
         File.WriteAllText(ignored, "updated");
         Check(scoped != await ws.Fingerprint(ct, ["local.cfg"]), "explicitly assigned Git-ignored files participate in verification");
-        var rev = await ws.Fingerprint(ct);
+        string[] inputs=["source.cs","large.dat"];
+        var rev = await ws.Fingerprint(ct,inputs);
         var checks = new[] { new ReviewCheck("build", "pass", "claimed") };
         run.Record(new("worker", "ok", []), checks, rev, git);
         Check(run.Missing(rev).Contains("build"), "a pass claim without the planned command is unverified");
@@ -57,11 +89,12 @@ internal static class WorkspaceCases
         run.Record(new("worker", "ok", [new("dotnet build", 0, git)]), checks, rev, git);
         Check(!run.Missing(rev).Any(), "successful observed command satisfies required criterion, optional criterion can remain open");
         File.WriteAllBytes(Path.Combine(git, "large.dat"), new byte[600000]);
-        var prior = await ws.Fingerprint(ct);
+        var prior = await ws.Fingerprint(ct,inputs);
         var stamp = File.GetLastWriteTimeUtc(Path.Combine(git, "large.dat"));
         using (var data = File.OpenWrite(Path.Combine(git, "large.dat"))) data.WriteByte(12);
         File.SetLastWriteTimeUtc(Path.Combine(git, "large.dat"), stamp);
-        Check(prior != await ws.Fingerprint(ct) && run.Missing(await ws.Fingerprint(ct)).Any(), "new file state invalidates evidence including large same-size same-time edits");
+        var current=await ws.Fingerprint(ct,inputs);
+        Check(prior != current && run.Missing(current).Any(), "new file state invalidates evidence including large same-size same-time edits");
 
         string? server = Environment.GetEnvironmentVariable("ORCHE_TEST_P4D");
         if (string.IsNullOrEmpty(server))
@@ -93,8 +126,10 @@ internal static class WorkspaceCases
             var cl = System.Text.RegularExpressions.Regex.Match(clText, @"Change (\d+) created").Groups[1].Value;
             await Run(client, "p4", ["edit", "-c", cl, path]); File.AppendAllText(path, "+user");
             var perforce = new ProjectWorkspace(client, Path.Combine(testRoot, "p4-state")); await perforce.Detect(ct);
+            using var lockedAsset=new FileStream(Path.Combine(client,"unrelated.pak"),FileMode.Create,FileAccess.Write,FileShare.None);
             var pjob = new WorkerRun { Title = "p4", Task = "p4", Action = "edit", Paths = ["existing.txt", "second.txt"] };
             await perforce.Prepare(pjob, ct);
+            Check(!File.Exists(Path.Combine(pjob.WorkingDirectory!,"unrelated.pak")), "Perforce edit ignores unrelated locked assets");
             File.AppendAllText(Path.Combine(pjob.WorkingDirectory!, "existing.txt"), "+worker");
             File.AppendAllText(Path.Combine(pjob.WorkingDirectory!, "second.txt"), "+worker");
             await perforce.Seal(pjob, ct); await perforce.Release(pjob);

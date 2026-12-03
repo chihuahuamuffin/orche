@@ -11,7 +11,6 @@ internal sealed class ProjectWorkspace(string project, string state)
     private static readonly StringComparison Paths = StringComparison.OrdinalIgnoreCase;
     private readonly string root = Path.GetFullPath(project);
     private readonly string stateRoot = Path.GetFullPath(state);
-    private string? gitRoot;
     private bool p4;
     private static string? Tool(string name) => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
         .Select(p => p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p => Path.Combine(p, name + ".exe")).FirstOrDefault(File.Exists);
@@ -33,7 +32,7 @@ internal sealed class ProjectWorkspace(string project, string state)
     public async Task Detect(CancellationToken ct)
     {
         var git = await Command(root, "git", ["rev-parse", "--show-toplevel"], ct);
-        if (git.Code == 0) { gitRoot = Path.GetFullPath(git.Output.Trim()); return; }
+        if (git.Code == 0) return;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
@@ -68,40 +67,6 @@ internal sealed class ProjectWorkspace(string project, string state)
         }
         return path;
     }
-    private async Task<string[]> Inputs(CancellationToken ct)
-    {
-        IEnumerable<string> names;
-        if (gitRoot != null)
-        {
-            var list = await Command(root, "git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."], ct);
-            if (list.Code != 0) throw new IOException(list.Error);
-            names = list.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        }
-        else
-        {
-            var paths = new List<string>();
-            var dirs = new Stack<string>(); dirs.Push(root);
-            bool unity = Directory.Exists(Path.Combine(root, "ProjectSettings"));
-            while (dirs.TryPop(out var dir))
-                foreach (var path in Directory.EnumerateFileSystemEntries(dir))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (path.Equals(stateRoot, Paths)) continue;
-                    var attr = File.GetAttributes(path);
-                    if (attr.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("연결 경로의 검사 범위를 확인할 수 없습니다: " + path);
-                    if (attr.HasFlag(FileAttributes.Directory))
-                    {
-                        string n = Path.GetFileName(path);
-                        if (n is ".git" or ".vs" or "bin" or "obj" or "node_modules" || unity && dir == root && n is ("Library" or "Temp" or "Logs")) continue;
-                        dirs.Push(path);
-                    }
-                    else paths.Add(Path.GetRelativePath(root, path));
-                }
-            names = paths;
-        }
-        return names.Select(n => n.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Where(n => !Under(Path.GetFullPath(Path.Combine(root, n)), stateRoot))
-            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
-    }
     internal static async Task<string> Hash(string file, CancellationToken ct)
     {
         try
@@ -112,22 +77,20 @@ internal sealed class ProjectWorkspace(string project, string state)
         catch (FileNotFoundException) { return "-"; }
         catch (DirectoryNotFoundException) { return "-"; }
     }
-    public async Task<string> Fingerprint(CancellationToken ct, IEnumerable<string>? explicitPaths = null)
+    public async Task<string> Fingerprint(CancellationToken ct, IEnumerable<string> inputs)
     {
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var inputs = (await Inputs(ct)).Concat(explicitPaths ?? []).Select(n => n.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase);
-        foreach (var n in inputs)
+        digest.AppendData("orche-file-scope-v1\0"u8);
+        foreach (var n in inputs.Select(n=>n.Replace('\\','/')).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
         {
+            ct.ThrowIfCancellationRequested();
             var path = Resolve(root, n);
             var hash = await Hash(path, ct);
-            if (hash != "-") digest.AppendData(Encoding.UTF8.GetBytes(n + "\0" + hash + "\0"));
+            digest.AppendData(Encoding.UTF8.GetBytes(n.ToUpperInvariant() + "\0" + hash + "\0"));
         }
         return Convert.ToHexString(digest.GetHashAndReset());
     }
-    public ProjectWorkspace ValidationCopy(WorkerRun job) => new(job.WorkingDirectory!, Path.Combine(job.StagingDirectory!, "validation-state"))
-    {
-        gitRoot = job.GitWorktree ? job.WorkingDirectory : null
-    };
+    public ProjectWorkspace ValidationCopy(WorkerRun job) => new(job.WorkingDirectory!, Path.Combine(job.StagingDirectory!, "validation-state"));
     private static async Task Copy(string src, string dst, CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
@@ -141,24 +104,15 @@ internal sealed class ProjectWorkspace(string project, string state)
         string work = Path.Combine(area, "work");
         job.StagingDirectory = area; job.WorkingDirectory = work;
         Directory.CreateDirectory(area);
-        if (string.Equals(gitRoot, root, Paths))
-        {
-            var head = await Command(root, "git", ["rev-parse", "--verify", "HEAD"], ct);
-            if (head.Code == 0)
-            {
-                var add = await Command(root, "git", ["-c", "core.hooksPath=NUL", "worktree", "add", "--detach", "--no-checkout", work, head.Output.Trim()], ct);
-                if (add.Code != 0) throw new IOException(add.Error);
-                job.GitWorktree = true;
-                var index = await Command(work, "git", ["read-tree", "HEAD"], ct);
-                if (index.Code != 0) throw new IOException(index.Error);
-            }
-        }
         Directory.CreateDirectory(work);
-        foreach (var n in (await Inputs(ct)).Concat(job.Paths ?? []).Concat(explicitPaths ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var n in (job.Paths ?? []).Concat(explicitPaths ?? []).Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            ct.ThrowIfCancellationRequested();
             string src = Resolve(root, n);
+            if(Directory.Exists(src) || Under(src,stateRoot))throw new IOException("개별 프로젝트 파일 경로가 필요합니다: "+n);
             if (File.Exists(src)) await Copy(src, Resolve(work, n), ct);
         }
+        if(job.Action!="edit")return;
         Directory.CreateDirectory(Path.Combine(area, "before")); Directory.CreateDirectory(Path.Combine(area, "after"));
         foreach (var n in job.Paths ?? [])
         {

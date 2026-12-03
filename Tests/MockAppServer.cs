@@ -9,6 +9,7 @@ internal static class MockAppServer
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
         string thread = Guid.NewGuid().ToString("N"), turn = Guid.NewGuid().ToString("N");
+        string? reviewProject=null,reviewOutput=null;
         void Emit(object obj) => Console.WriteLine(JsonSerializer.Serialize(obj));
         void Event(string method, object data) => Emit(new { method, @params = data });
         void Item(string method, object item) => Event(method, new { threadId = thread, turnId = turn, item });
@@ -66,6 +67,13 @@ internal static class MockAppServer
                         StandardInputEncoding = new UTF8Encoding(false),
                         StandardOutputEncoding = Encoding.UTF8
                     };
+                    if(reviewProject!=null)
+                    {
+                        if(!prompt.Contains(reviewProject) || reviewOutput!=Environment.CurrentDirectory || reviewProject==reviewOutput)
+                            throw new InvalidOperationException("Verification sandbox or command directory mismatch");
+                        info.WorkingDirectory=reviewProject;
+                        info.Environment["ORCHE_VERIFY_OUTPUT"]=reviewOutput;
+                    }
                     using var child = Process.Start(info)!;
                     await child.StandardInput.WriteAsync(prompt); child.StandardInput.Close();
                     while (await child.StandardOutput.ReadLineAsync() is string line)
@@ -77,7 +85,7 @@ internal static class MockAppServer
                         {
                             case "agent_message": answer = (string)i["text"]!; break;
                             case "command_execution":
-                                if (i["exit_code"] != null) Item("item/completed", new { type = "commandExecution", command = (string?)i["command"], exitCode = (int?)i["exit_code"], cwd = Environment.CurrentDirectory });
+                                if (i["exit_code"] != null) Item("item/completed", new { type = "commandExecution", command = (string?)i["command"], exitCode = (int?)i["exit_code"], cwd = info.WorkingDirectory.Length==0 ? Environment.CurrentDirectory : info.WorkingDirectory });
                                 else Item("item/started", new { type = "commandExecution" });
                                 break;
                         }
@@ -100,7 +108,15 @@ internal static class MockAppServer
             switch ((string?)r["method"])
             {
                 case "initialize": Result(new { userAgent = "test" }); break;
-                case "thread/start": Result(new { thread = new { id = thread } }); break;
+                case "thread/start":
+                    if(r["params"]?["config"]?["shell_environment_policy.set"] is JsonObject env)
+                    {
+                        reviewProject=(string?)env["ORCHE_VERIFY_PROJECT"];
+                        reviewOutput=(string?)env["ORCHE_VERIFY_OUTPUT"];
+                        if((string?)r["params"]?["sandbox"]!="workspace-write" || (string?)r["params"]?["cwd"]!=reviewOutput)
+                            throw new InvalidOperationException("Original project must stay outside the writable workspace");
+                    }
+                    Result(new { thread = new { id = thread } }); break;
                 case "turn/start":
                     var parameters=r["params"]!.AsObject();
                     bool explicitEffort=Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO")=="efforts";

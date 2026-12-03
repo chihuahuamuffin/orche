@@ -134,11 +134,19 @@ internal sealed class AstraTurn : IAsyncDisposable
         var s = (value ?? "진행 중").ReplaceLineEndings(" ");
         return s.Length > 240 ? s[..240] + "…" : s;
     }
-    public async Task<WorkerAnswer> Run(string cwd, string brief, bool write, ModelChoice model, Attachment[] files, CancellationToken ct)
+    public async Task<WorkerAnswer> Run(string cwd, string brief, bool write, ModelChoice model, Attachment[] files, CancellationToken ct, string? reviewProject=null)
     {
         await Request("initialize", new { clientInfo = new { name = "orche", title = "Orche", version = "0.2" }, capabilities = new { } }, ct);
         await Write(new { method = "initialized" }, ct);
-        var opened = await Request("thread/start", new { cwd, model = model.Id, approvalPolicy = "never", sandbox = write ? "workspace-write" : "read-only" }, ct);
+        var thread=new Dictionary<string,object?> { ["cwd"]=cwd, ["model"]=model.Id, ["approvalPolicy"]="never", ["sandbox"]=write ? "workspace-write" : "read-only" };
+        if(reviewProject!=null)
+        {
+            // Keep the sandbox rooted at the private output directory even when a command runs in the real project.
+            thread["config"]=new Dictionary<string,object> { ["shell_environment_policy.set"]=new {
+                ORCHE_VERIFY_OUTPUT=cwd, ORCHE_VERIFY_PROJECT=reviewProject
+            }};
+        }
+        var opened = await Request("thread/start", thread, ct);
         threadId = (string?)opened["thread"]?["id"] ?? throw new IOException("Codex 세션 ID 누락");
         connected(threadId, null); activity("작업자 세션 연결됨");
         var turn = new Dictionary<string,object?> { ["threadId"]=threadId, ["input"]=await AstraClient.Input(brief, files, ct) };

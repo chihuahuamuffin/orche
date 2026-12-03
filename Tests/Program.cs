@@ -79,6 +79,7 @@ try
     var history=store.Load().Single().Messages;
     Check(history[2].Model==carbon && history[3].Model==sol,"changing models preserves historical report attribution");
     ProjectReconnectCases.Verify(root);
+    await WorkspaceCases.VerifyScopedEdit(root);
     await QuotaCases.Verify(root);
     await ParallelRuns.Verify(root);
     await CompletionCases.Run([]);
