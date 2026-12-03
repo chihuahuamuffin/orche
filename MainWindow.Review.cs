@@ -45,12 +45,13 @@ public sealed partial class MainWindow
     }
     private void UpdateModelButton(double available)
     {
-        string label=current==null?"모델":current.Coordinator.Name+" → "+current.Worker.Name;
+        string label=current==null?"모델":current.Coordinator.Label+" → "+current.Worker.Label;
+        RouteLabel.MaxWidth=Math.Clamp(available-240,140,465);
         RouteLabel.Text=available<500?"모델":label;
         var stacked=available>0 && available<340;
         Grid.SetRow(ComposeActions,stacked?1:0);
         Grid.SetColumn(ComposeActions,stacked?0:1);
-        ToolTipService.SetToolTip(ModelButton,(current==null?"지휘 및 작업 모델 선택":"지휘 · "+current.Coordinator.Name+"\n작업·검증 · "+current.Worker.Name)+"\n모델 선택 · Ctrl+Shift+M");
+        ToolTipService.SetToolTip(ModelButton,(current==null?"지휘 및 작업 모델 선택":"지휘 · "+current.Coordinator.Label+"\n작업·검증 · "+current.Worker.Label)+"\n모델 선택 · Ctrl+Shift+M");
     }
     private void ToolbarSizeChanged(object sender,SizeChangedEventArgs e)
     {if(ready)UpdateModelButton(e.NewSize.Width);}

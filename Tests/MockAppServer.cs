@@ -102,6 +102,10 @@ internal static class MockAppServer
                 case "initialize": Result(new { userAgent = "test" }); break;
                 case "thread/start": Result(new { thread = new { id = thread } }); break;
                 case "turn/start":
+                    var parameters=r["params"]!.AsObject();
+                    bool explicitEffort=Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO")=="efforts";
+                    if(explicitEffort ? (string?)parameters["effort"]!="high" : parameters.ContainsKey("effort"))
+                        throw new InvalidOperationException("Unexpected Codex effort on worker turn");
                     Result(new { turn = new { id = turn, status = "inProgress" } });
                     _ = Work(r["params"]!["input"]!.AsArray()); break;
                 case "turn/steer":

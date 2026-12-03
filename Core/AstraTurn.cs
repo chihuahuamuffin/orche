@@ -141,7 +141,9 @@ internal sealed class AstraTurn : IAsyncDisposable
         var opened = await Request("thread/start", new { cwd, model = model.Id, approvalPolicy = "never", sandbox = write ? "workspace-write" : "read-only" }, ct);
         threadId = (string?)opened["thread"]?["id"] ?? throw new IOException("Codex 세션 ID 누락");
         connected(threadId, null); activity("작업자 세션 연결됨");
-        var result = await Request("turn/start", new { threadId, input = await AstraClient.Input(brief, files, ct) }, ct);
+        var turn = new Dictionary<string,object?> { ["threadId"]=threadId, ["input"]=await AstraClient.Input(brief, files, ct) };
+        if(model.Effort!=null)turn["effort"]=model.Effort.Id;
+        var result = await Request("turn/start", turn, ct);
         StartTurn((string?)result["turn"]?["id"] ?? throw new IOException("Codex 턴 ID 누락"));
         try { return await finished.Task.WaitAsync(ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

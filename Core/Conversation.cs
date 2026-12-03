@@ -58,6 +58,7 @@ public sealed class Conversation
     public string Status { get; set; } = "대기";
     public DateTimeOffset CreatedAt { get; set; }
     public string? NeonSession { get; set; }
+    public bool RestoreCoordinatorDefault { get; set; }
     public ModelChoice Coordinator { get; set; } = ModelChoice.DefaultCoordinator;
     public ModelChoice Worker { get; set; } = ModelChoice.DefaultWorker;
     public List<ChatLine> Messages { get; set; } = [];

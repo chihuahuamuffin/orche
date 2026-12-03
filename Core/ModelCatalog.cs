@@ -3,14 +3,24 @@ using System.Text.Json.Nodes;
 
 namespace LocalWorkbench.Core;
 
-public sealed record ModelChoice(string Id,string Name)
+public sealed record EffortChoice(string Id,string Name)
 {
-    public static ModelChoice DefaultCoordinator { get; }=new("gemini-4-neon","Gemini 4 Neon");
-    public static ModelChoice DefaultWorker { get; }=new("gpt-6.2-astra","GPT-6.2 Astra");
     public override string ToString()=>Name;
 }
 
-public sealed record ModelList(IReadOnlyList<ModelChoice> Choices,string? Note=null);
+public sealed record ModelChoice(string Id,string Name,EffortChoice? Effort=null)
+{
+    public static ModelChoice DefaultCoordinator { get; }=new("gemini-4-neon","Gemini 4 Neon");
+    public static ModelChoice DefaultWorker { get; }=new("gpt-6.2-astra","GPT-6.2 Astra");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Label=>Effort==null?Name:Name+" · "+Effort.Name;
+    public override string ToString()=>Name;
+}
+
+public sealed record ModelList(IReadOnlyList<ModelChoice> Choices,string? Note=null)
+{
+    public Dictionary<string,EffortChoice[]> Levels { get; }=new(StringComparer.Ordinal);
+}
 
 public static class ModelCatalog
 {
@@ -22,38 +32,47 @@ public static class ModelCatalog
         try
         {
             Directory.CreateDirectory(cwd);
-            IReadOnlyList<ModelChoice> choices;
+            ModelList list;
             if(coordinator)
             {
                 using var acp=new NeonClient(cwd);
-                choices=await acp.ListModels(cwd,timeout.Token);
+                list=await acp.ListModels(cwd,timeout.Token,ct);
             }
-            else choices=await CodexModels(cwd,timeout.Token);
-            if(choices.Count==0)throw new IOException("선택 가능한 모델이 없습니다.");
-            return new(choices);
+            else list=await CodexModels(cwd,timeout.Token);
+            if(list.Choices.Count==0)throw new IOException("선택 가능한 모델이 없습니다.");
+            return list;
         }
         catch(Exception ex) when(!ct.IsCancellationRequested)
         {
-            if(!coordinator && ReadCodexCache() is {Count:>0} cached)return new(cached,"Codex의 로컬 캐시 목록입니다.");
+            if(!coordinator && ReadCodexCache() is {Choices.Count:>0} cached)return cached;
             string reason=ex is OperationCanceledException?"응답 시간이 초과됐습니다.":ex.Message;
             return new([],"목록을 불러오지 못했습니다. "+reason);
         }
     }
-    private static IReadOnlyList<ModelChoice> ReadCodexCache()
+    private static EffortChoice[] CodexLevels(JsonNode? levels,string field)
+        =>(levels as JsonArray??[]).Select(v=>(string?)v?[field]).OfType<string>()
+            .Where(id=>!string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal)
+            .Select(id=>new EffortChoice(id,char.ToUpperInvariant(id[0])+id[1..])).ToArray();
+    private static ModelList? ReadCodexCache()
     {
         string home=Environment.GetEnvironmentVariable("CODEX_HOME")??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
         try
         {
-            using var doc=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(home,"models_cache.json")));
-            return doc.RootElement.GetProperty("models").EnumerateArray()
-                .Where(m=>m.TryGetProperty("visibility",out var v) && v.GetString()=="list")
-                .Select(m=>new ModelChoice(m.GetProperty("slug").GetString()!,m.GetProperty("display_name").GetString()!))
-                .Where(m=>!string.IsNullOrWhiteSpace(m.Id) && !string.IsNullOrWhiteSpace(m.Name)).DistinctBy(m=>m.Id).ToArray();
+            var models=new List<ModelChoice>();
+            var result=new ModelList(models,"Codex의 로컬 캐시 목록입니다.");
+            var doc=JsonNode.Parse(File.ReadAllBytes(Path.Combine(home,"models_cache.json")));
+            foreach(var m in doc?["models"] as JsonArray??[])
+            {
+                if((string?)m?["visibility"]!="list" || (string?)m["slug"] is not {Length:>0} id || result.Levels.ContainsKey(id))continue;
+                models.Add(new(id,(string?)m["display_name"]??id));
+                result.Levels[id]=CodexLevels(m["supported_reasoning_levels"],"effort");
+            }
+            return result;
         }
-        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException){return [];}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException){return null;}
     }
-    private static async Task<IReadOnlyList<ModelChoice>> CodexModels(string cwd,CancellationToken ct)
+    private static async Task<ModelList> CodexModels(string cwd,CancellationToken ct)
     {
         using var process=LocalCli.Start(LocalCli.Find(false),["app-server","--listen","stdio://"],cwd);
         using var cancel=ct.Register(()=>LocalCli.Stop(process));
@@ -80,6 +99,7 @@ public static class ModelCatalog
             await Request(1,"initialize",new {clientInfo=new {name="local-workbench",version="1.0"}});
             await Send(new {method="initialized"});
             var models=new List<ModelChoice>();
+            var result=new ModelList(models);
             var seen=new HashSet<string>();
             string? cursor=null;int id=2;
             do
@@ -88,12 +108,13 @@ public static class ModelCatalog
                 foreach(var m in page["data"]?.AsArray()??new JsonArray())
                 {
                     var slug=m?["model"]?.ToString()??m?["id"]?.ToString();
-                    if(!string.IsNullOrWhiteSpace(slug) && m?["hidden"]?.GetValue<bool>()!=true)
-                        models.Add(new(slug,m?["displayName"]?.ToString()??slug));
+                    if(string.IsNullOrWhiteSpace(slug) || m?["hidden"]?.GetValue<bool>()==true || result.Levels.ContainsKey(slug))continue;
+                    models.Add(new(slug,m?["displayName"]?.ToString()??slug));
+                    result.Levels[slug]=CodexLevels(m?["supportedReasoningEfforts"],"reasoningEffort");
                 }
                 cursor=page["nextCursor"]?.ToString();
             } while(!string.IsNullOrEmpty(cursor) && seen.Add(cursor));
-            return models.DistinctBy(m=>m.Id).ToArray();
+            return result;
         }
         finally{LocalCli.Stop(process);await stderr;}
     }

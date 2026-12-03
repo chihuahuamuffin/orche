@@ -1,0 +1,34 @@
+<ContentDialog
+    x:Class="LocalWorkbench.ModelPickerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    AutomationProperties.Name="이 대화의 모델"
+    PrimaryButtonText="적용" CloseButtonText="취소" DefaultButton="Primary" IsPrimaryButtonEnabled="False">
+  <Grid x:Name="Panel" RowSpacing="12" ColumnSpacing="12">
+    <Grid.Resources>
+      <Storyboard x:Name="RefreshAnimation" RepeatBehavior="Forever">
+        <DoubleAnimation Storyboard.TargetName="RefreshRotation" Storyboard.TargetProperty="Angle"
+                         From="0" To="360" Duration="0:0:0.85"/>
+      </Storyboard>
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+    <Grid Grid.ColumnSpan="2">
+      <TextBlock Text="이 대화의 모델" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" Margin="0,0,40,0"/>
+      <Button x:Name="RefreshModels" HorizontalAlignment="Right" Width="32" Height="32" Padding="0" Click="RefreshClicked"
+              Style="{ThemeResource SubtleButtonStyle}" ToolTipService.ToolTip="모델 목록 새로 고침" AutomationProperties.Name="모델 목록 새로 고침">
+        <FontIcon Glyph="&#xE72C;" FontSize="16" RenderTransformOrigin="0.5,0.5">
+          <FontIcon.RenderTransform><RotateTransform x:Name="RefreshRotation"/></FontIcon.RenderTransform>
+        </FontIcon>
+      </Button>
+    </Grid>
+    <ComboBox Grid.Row="1" x:Name="CoordinatorPicker" Header="지휘 모델 · Antigravity" HorizontalAlignment="Stretch"/>
+    <ComboBox Grid.Row="1" Grid.Column="1" x:Name="CoordinatorEffort" Header="추론 강도" AutomationProperties.Name="지휘 모델 추론 강도" HorizontalAlignment="Stretch"/>
+    <ComboBox Grid.Row="2" x:Name="WorkerPicker" Header="작업·검증 모델 · Codex" HorizontalAlignment="Stretch"/>
+    <ComboBox Grid.Row="2" Grid.Column="1" x:Name="WorkerEffort" Header="추론 강도" AutomationProperties.Name="작업·검증 모델 추론 강도" HorizontalAlignment="Stretch"/>
+    <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="CatalogStatus" Visibility="Collapsed" TextWrapping="Wrap"
+               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+  </Grid>
+</ContentDialog>

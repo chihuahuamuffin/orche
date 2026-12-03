@@ -67,17 +67,43 @@ internal static class ParallelRuns
             return;
         }
         int turn=0;
+        string level="high",acpSession="leader";
+        bool initialized=false;
         while(await Console.In.ReadLineAsync() is string line)
         {
             var req=JsonNode.Parse(line)!;
             var id=(int)req["id"]!;
-            object result=new {sessionId="leader",configOptions=new[]{new {id="model",currentValue="gemini-4-neon"}}};
-            if((string?)req["method"]=="initialize")result=new {agentCapabilities=new {loadSession=true}};
+            if(Scenario=="default-reset")
+            {
+                if((string?)req["method"]=="session/new"){level="high";acpSession="default-probe";}
+                if((string?)req["method"]=="session/load")
+                {
+                    Require((string?)req["params"]?["sessionId"]=="leader","lost the existing coordinator history");
+                    level="medium";acpSession="leader";
+                }
+            }
+            if((string?)req["method"]=="session/set_config_option")
+            {
+                Require((string?)req["params"]?["configId"]=="thought_level" && (string?)req["params"]?["sessionId"]==acpSession,"wrong ACP effort target");
+                level=(string)req["params"]!["value"]!;
+            }
+            object result=new {sessionId=acpSession,configOptions=new[]{new {id="model",currentValue="gemini-4-neon"},new {id="thought_level",currentValue=level}}};
+            if((string?)req["method"]=="initialize")
+            {
+                Require(!initialized,"initialized the same ACP connection twice");initialized=true;
+                result=new {agentCapabilities=new {loadSession=true}};
+            }
             if((string?)req["method"]=="session/prompt")
             {
                 string incoming=(string)req["params"]!["prompt"]![0]!["text"]!;
                 object decision;
-                if(incoming.StartsWith("ORCHE_ACTIVE_TURNS"))decision=new{action="continue"};
+                if(Scenario=="efforts")Require(level=="medium","coordinator prompt did not use the selected effort");
+                if(Scenario=="default-reset")
+                {
+                    Require(level=="high" && (string?)req["params"]?["sessionId"]=="leader","resumed the wrong level or session");
+                    decision=new{action="reply",report="기본값으로 복원했습니다."};
+                }
+                else if(incoming.StartsWith("ORCHE_ACTIVE_TURNS"))decision=new{action="continue"};
                 else if(++turn==1 && Scenario=="resume-apply")
                 {
                     var proposalIds=JsonNode.Parse(incoming.Split('\n')[^1])!.AsArray().Select(j=>(string)j!["Id"]!).ToArray();
@@ -118,12 +144,17 @@ internal static class ParallelRuns
         try
         {
             Environment.SetEnvironmentVariable(keys[0],exe);Environment.SetEnvironmentVariable(keys[1],exe);
-            foreach(string scenario in new[]{"success","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
+            foreach(string scenario in new[]{"success","efforts","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
             {
                 var dir=Directory.CreateDirectory(Path.Combine(root,scenario)).FullName;
                 Environment.SetEnvironmentVariable(keys[2],scenario);Environment.SetEnvironmentVariable(keys[3],dir);
                 using var store=new ConversationStore(Path.Combine(dir,"state"));
                 var chat=new Conversation{Project=dir};
+                if(scenario=="efforts")
+                {
+                    chat.Coordinator=chat.Coordinator with {Effort=new("medium","Medium")};
+                    chat.Worker=chat.Worker with {Effort=new("high","High")};
+                }
                 if(EditScenario)foreach(var n in Names)File.WriteAllText(Path.Combine(dir,n+".txt"),"original");
                 using var token=new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 bool partialVisible=false;
@@ -138,7 +169,7 @@ internal static class ParallelRuns
                 await new WorkbenchRunner().Run(chat,"통합 테스트",[],scenario!="readonly",store.DirectoryPath,Save,token.Token);
                 var saved=store.Load().Single();
                 var children=saved.Messages.SingleOrDefault(m=>m.Workers!=null)?.Workers??[];
-                string expected=scenario is "success" or "edits"?"완료":scenario=="cancel"?"중지됨":"미해결";
+                string expected=scenario is "success" or "efforts" or "edits"?"완료":scenario=="cancel"?"중지됨":"미해결";
                 Require(saved.Status==expected,$"{scenario}: {saved.Status} {saved.Messages.Last().Text}");
                 if(scenario is "readonly" or "overlap")
                     Require(children.Length==0 && !Directory.EnumerateFiles(dir,"*.started").Any(),"invalid group launched");
@@ -147,6 +178,14 @@ internal static class ParallelRuns
                     Require(children.Length==3 && children.Select(w=>w.SessionId).Distinct().Count()==3 && children.All(w=>w.SessionId!=null),"distinct durable sessions");
                     if(scenario=="cancel")Require(children.All(w=>w.Status=="중지됨"),"cancel did not stop every session");
                     else Require(partialVisible && saved.Messages.Count(m=>children.Any(j=>j.Id==m.WorkerId))==3 && children.All(w=>w.Status is "완료" or "실패"),"incomplete child results");
+                }
+                if(scenario=="efforts")
+                {
+                    Require(saved.Coordinator.Effort?.Id=="medium" && saved.Worker.Effort?.Id=="high","per-role settings not persisted");
+                    Environment.SetEnvironmentVariable(keys[2],"default-reset");
+                    saved.Coordinator=ModelChoice.DefaultCoordinator;saved.RestoreCoordinatorDefault=true;
+                    await new WorkbenchRunner().Run(saved,"기본값으로 계속",[],false,store.DirectoryPath,store.Save,token.Token);
+                    Require(saved.Status=="완료" && !saved.RestoreCoordinatorDefault,"failed to restore provider default");
                 }
                 if(scenario=="merge-conflict")Require(children.Count(j=>j.MergeStatus=="applied")==2 && children.Single(j=>j.Title=="gamma").MergeStatus=="conflict" && File.ReadAllText(Path.Combine(dir,"gamma.txt"))=="user-edit","partial merge lost");
                 if(scenario=="resume-edits")

@@ -114,7 +114,8 @@ public sealed class WorkbenchRunner
             var cwd = Path.Combine(stateDirectory, "coordinator", chat.Id); Directory.CreateDirectory(cwd);
             using var neon = new NeonClient(cwd);
             using var stopCoordinator = ct.Register(neon.Stop);
-            await neon.Connect(cwd, chat.NeonSession, coordinator, ct);
+            await neon.Connect(cwd, chat.NeonSession, coordinator, chat.RestoreCoordinatorDefault, ct);
+            chat.RestoreCoordinatorDefault = false;
             chat.NeonSession = neon.SessionId; changed(chat);
             var instructions = Contract + "\n선택된 지휘 모델: " + coordinator.Name + " / 작업 모델: " + worker.Name;
             string next = instructions + "\n새 사용자 요청:\n" + message + "\n대상 프로젝트: " + chat.Project +

@@ -10,7 +10,7 @@ internal sealed class NeonClient : IDisposable
     private readonly Process process;
     private readonly Task<string> stderr;
     private int nextId;
-    private bool images;
+    private bool initialized,images,supportsLoad;
     public string SessionId { get; private set; } = "";
 
     public NeonClient(string cwd)
@@ -18,29 +18,63 @@ internal sealed class NeonClient : IDisposable
         process=LocalCli.Start(LocalCli.Find(true),["acp","--disable-telemetry","--include-default-customizations=false"],cwd);
         stderr=LocalCli.ErrorTail(process);
     }
-    internal async Task<IReadOnlyList<ModelChoice>> ListModels(string cwd,CancellationToken ct)
+    internal async Task<ModelList> ListModels(string cwd,CancellationToken ct,CancellationToken caller)
     {
         var info=await OpenSession(cwd,null,ct);
-        var choices=ModelOption(info)?["options"]?.AsArray();
+        var choices=Option(info,"model")?["options"]?.AsArray();
         if(choices==null)throw new IOException("Antigravity가 모델 목록을 제공하지 않았습니다.");
-        return choices.Select(x=>new ModelChoice(x?["value"]?.ToString()??"",x?["name"]?.ToString()??""))
+        var models=choices.Select(x=>new ModelChoice(x?["value"]?.ToString()??"",x?["name"]?.ToString()??""))
             .Where(x=>x.Id.Length>0 && x.Name.Length>0).DistinctBy(x=>x.Id).ToArray();
+        var result=new ModelList(models);
+        foreach(var model in models)
+        {
+            try
+            {
+                // The ACP session advertises levels only for its currently selected model.
+                info=await SelectModel(info,model,ct);
+                result.Levels[model.Id]=((Option(info,"thought_level")?["options"] as JsonArray)??[])
+                    .Where(x=>x?["value"]?.ToString() is {Length:>0})
+                    .Select(x=>new EffortChoice((string)x!["value"]!, (string?)x["name"]??(string)x["value"]!)).ToArray();
+            }
+            catch(IOException){/* Keep selectable models even when their levels cannot be queried. */}
+            catch(OperationCanceledException) when(!caller.IsCancellationRequested && ct.IsCancellationRequested){break;}
+        }
+        var unavailable=models.Where(m=>!result.Levels.ContainsKey(m.Id)).Select(m=>m.Name).ToArray();
+        return unavailable.Length==0?result:result with {Note="추론 강도 조회 실패 · "+string.Join(", ",unavailable)};
     }
-    private static JsonNode? ModelOption(JsonNode info)=>info["configOptions"]?.AsArray().FirstOrDefault(x=>x?["id"]?.ToString()=="model");
-    public async Task Connect(string cwd,string? existingSession,ModelChoice selected,CancellationToken ct)
+    private static JsonNode? Option(JsonNode info,string id)=>info["configOptions"]?.AsArray().FirstOrDefault(x=>(string?)x?["id"]==id);
+    private async Task<JsonNode> SetOption(string key,string value,CancellationToken ct)
     {
-        var info=await OpenSession(cwd,existingSession,ct);
-        if(ModelOption(info)?["currentValue"]?.ToString()==selected.Id)return;
-        var changed=await Request("session/set_config_option",new {sessionId=SessionId,configId="model",value=selected.Id},ct);
-        if(ModelOption(changed)?["currentValue"]?.ToString()!=selected.Id)
-            throw new IOException($"Antigravity에서 {selected.Name} 선택을 확인하지 못했습니다.");
+        var changed=await Request("session/set_config_option",new {sessionId=SessionId,configId=key,value},ct);
+        if((string?)Option(changed,key)?["currentValue"]!=value)throw new IOException($"Antigravity에서 {key} 선택을 확인하지 못했습니다 ({value}).");
+        return changed;
+    }
+    private Task<JsonNode> SelectModel(JsonNode info,ModelChoice model,CancellationToken ct)
+        =>(string?)Option(info,"model")?["currentValue"]==model.Id?Task.FromResult(info):SetOption("model",model.Id,ct);
+    public async Task Connect(string cwd,string? existingSession,ModelChoice selected,bool restoreDefault,CancellationToken ct)
+    {
+        string? level=selected.Effort?.Id;
+        if(restoreDefault && existingSession!=null && level==null)
+        {
+            // A resumed ACP session may retain the previous explicit level.
+            var fresh=await SelectModel(await OpenSession(cwd,null,ct),selected,ct);
+            level=(string?)Option(fresh,"thought_level")?["currentValue"];
+        }
+        var info=await SelectModel(await OpenSession(cwd,existingSession,ct),selected,ct);
+        if(level!=null && (string?)Option(info,"thought_level")?["currentValue"]!=level)
+            await SetOption("thought_level",level,ct);
     }
     private async Task<JsonNode> OpenSession(string cwd,string? existingSession,CancellationToken ct)
     {
-        var init=await Request("initialize",new {protocolVersion=1,clientCapabilities=new {},
-            clientInfo=new {name="local-neon-workbench",version="0.1"}},ct);
-        var caps=init["agentCapabilities"];
-        images=caps?["promptCapabilities"]?["image"]?.GetValue<bool>()==true;
+        if(!initialized)
+        {
+            var init=await Request("initialize",new {protocolVersion=1,clientCapabilities=new {},
+                clientInfo=new {name="local-neon-workbench",version="0.1"}},ct);
+            var caps=init["agentCapabilities"];
+            images=caps?["promptCapabilities"]?["image"]?.GetValue<bool>()==true;
+            supportsLoad=caps?["loadSession"]?.GetValue<bool>()==true;
+            initialized=true;
+        }
         JsonNode info;
         if (existingSession is null)
         {
@@ -49,7 +83,7 @@ internal sealed class NeonClient : IDisposable
         }
         else
         {
-            if(caps?["loadSession"]?.GetValue<bool>()!=true) throw new IOException("이 Antigravity 버전은 기존 대화를 재개할 수 없습니다.");
+            if(!supportsLoad) throw new IOException("이 Antigravity 버전은 기존 대화를 재개할 수 없습니다.");
             SessionId=existingSession;
             info=await Request("session/load",new {sessionId=SessionId,cwd,mcpServers=Array.Empty<object>()},ct);
         }
