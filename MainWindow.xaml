@@ -98,9 +98,11 @@
     <Grid Grid.Row="1" x:Name="WorkspaceGrid">
       <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="BottomDetail" Height="0"/></Grid.RowDefinitions>
       <Grid.ColumnDefinitions><ColumnDefinition x:Name="LeftCol" Width="220"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RightCol" Width="0"/></Grid.ColumnDefinitions>
-      <Border x:Name="Sidebar" Padding="10,14" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource StudioLine}" Background="{ThemeResource StudioRail}">
-        <Grid RowSpacing="7">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Border BorderThickness="0,0,1,0" BorderBrush="{ThemeResource StudioLine}" Background="{ThemeResource StudioRail}">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid x:Name="Sidebar" Padding="10,14,10,4" RowSpacing="7">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <TextBox x:Name="SearchBox" PlaceholderText="대화 검색" AutomationProperties.Name="대화 검색" AutomationProperties.AcceleratorKey="Ctrl+K" ToolTipService.ToolTip="대화 검색 · Ctrl+K" TextChanged="SearchChanged">
             <TextBox.Resources>
               <ResourceDictionary>
@@ -174,9 +176,42 @@
             </DataTemplate></ListView.ItemTemplate>
           </ListView>
           <TextBlock x:Name="SearchEmpty" Grid.Row="2" Visibility="Collapsed" Text="검색 결과 없음" Margin="8,12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-          <Border Grid.Row="3" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,1,0,0" Padding="6,12,0,0">
-            <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xEDA2;" FontSize="13"/><TextBlock Text="이 기기에 저장" Style="{StaticResource CaptionTextBlockStyle}"/></StackPanel>
-          </Border>
+        </Grid>
+        <StackPanel x:Name="QuotaDock" Grid.Row="1" Padding="6,6,6,10" Spacing="5">
+          <Grid x:Name="QuotaLayout" Padding="0,6,0,0" BorderBrush="{ThemeResource StudioLine}" BorderThickness="0,1,0,0">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ItemsControl x:Name="QuotaRows" HorizontalContentAlignment="Stretch" AutomationProperties.Name="계정별 잔여량">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Grid Margin="0,1" MinHeight="30" Background="Transparent" ColumnSpacing="6"
+                      ToolTipService.ToolTip="{Binding Detail}" AutomationProperties.Name="{Binding Detail}">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid Width="28" Height="28">
+                    <Ellipse Width="23" Height="23" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2"/>
+                    <ProgressRing Width="25" Height="25" MinWidth="0" MinHeight="0" IsIndeterminate="False"
+                                  Value="{Binding Value}" Foreground="{ThemeResource StudioAccent}" IsHitTestVisible="False"/>
+                    <TextBlock Text="{Binding Initial}" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border Visibility="{Binding MarkerVisibility}" Background="{ThemeResource StudioRail}" MinWidth="10" Height="13"
+                            CornerRadius="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                      <TextBlock Text="{Binding Marker}" FontSize="9" FontWeight="Bold" HorizontalAlignment="Center" Foreground="{ThemeResource StudioAccent}"/>
+                    </Border>
+                  </Grid>
+                  <TextBlock Grid.Column="1" Text="{Binding Label}" FontSize="12" VerticalAlignment="Center"
+                             TextTrimming="CharacterEllipsis" Visibility="{Binding LabelVisibility}"/>
+                </Grid>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button x:Name="QuotaRefresh" Grid.Column="1" Width="28" Height="28" MinWidth="0" MinHeight="0" Padding="0"
+                    Style="{StaticResource QuietButton}" VerticalAlignment="Top" HorizontalAlignment="Center"
+                    AutomationProperties.Name="잔여량 새로고침" ToolTipService.ToolTip="Gemini와 Codex 잔여량 새로고침" Click="RefreshQuotaClicked">
+              <Grid>
+                <FontIcon x:Name="QuotaRefreshIcon" Glyph="&#xE72C;" FontSize="14"/>
+                <ProgressRing x:Name="QuotaLoading" Width="15" Height="15" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"/>
+              </Grid>
+            </Button>
+          </Grid>
+          <StackPanel x:Name="LocalStorageNote" Margin="6,0" Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xEDA2;" FontSize="13"/><TextBlock Text="이 기기에 저장" Style="{StaticResource CaptionTextBlockStyle}"/></StackPanel>
+        </StackPanel>
         </Grid>
       </Border>
       <local:SidebarResizeHandle x:Name="SidebarGrip" HorizontalAlignment="Right" Width="9" IsTabStop="True" UseSystemFocusVisuals="True"
@@ -263,14 +298,14 @@
             </TextBox>
             <Grid x:Name="ComposeTools" ColumnSpacing="6" SizeChanged="ToolbarSizeChanged">
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <StackPanel Orientation="Horizontal" Spacing="6">
-              <Button x:Name="ModelButton" Style="{StaticResource QuietButton}" Foreground="{ThemeResource StudioAccent}" Padding="6,4" Click="ChooseModels" AutomationProperties.Name="지휘 및 작업 모델 선택" AutomationProperties.AcceleratorKey="Ctrl+Shift+M">
-                <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock x:Name="RouteLabel" Text="모델" MaxWidth="265" TextTrimming="CharacterEllipsis"/><FontIcon Glyph="&#xE70D;" FontSize="11" VerticalAlignment="Center"/></StackPanel>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Border x:Name="ModelQuotaHint" HorizontalAlignment="Left" Background="Transparent">
+              <Button x:Name="ModelButton" Style="{StaticResource QuietButton}" Foreground="{ThemeResource StudioAccent}" Padding="6,4" HorizontalAlignment="Left" Click="ChooseModels" AutomationProperties.Name="지휘 및 작업 모델 선택" AutomationProperties.AcceleratorKey="Ctrl+Shift+M">
+                <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock x:Name="RouteLabel" TextWrapping="Wrap" FontSize="13"><Run x:Name="LeaderName"/><Run x:Name="LeaderQuota" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/><Run x:Name="RouteArrow"/><Run x:Name="WorkerName"/><Run x:Name="WorkerQuota" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></TextBlock><FontIcon Glyph="&#xE70D;" FontSize="11" VerticalAlignment="Center"/></StackPanel>
               </Button>
-              <ToggleButton x:Name="WritePermission" IsChecked="True" Content="파일 수정 허용" FontSize="12" Padding="8,3" Checked="PermissionChanged" Unchecked="PermissionChanged" AutomationProperties.AcceleratorKey="Ctrl+Shift+A"/>
-              </StackPanel>
-              <StackPanel x:Name="ComposeActions" Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+              </Border>
+              <ToggleButton x:Name="WritePermission" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" IsChecked="True" Content="파일 수정 허용" FontSize="12" Padding="8,3" Checked="PermissionChanged" Unchecked="PermissionChanged" AutomationProperties.AcceleratorKey="Ctrl+Shift+A"/>
+              <StackPanel x:Name="ComposeActions" Grid.Column="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
               <Button x:Name="AttachButton" Style="{StaticResource QuietButton}" AutomationProperties.Name="파일 첨부" AutomationProperties.AcceleratorKey="Ctrl+Shift+U" ToolTipService.ToolTip="파일 첨부 · Ctrl+Shift+U / 붙여넣기 · Ctrl+V" Click="PickFiles"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
               <Button Grid.Column="4" x:Name="StopButton" Content="중지" Click="StopRun" Visibility="Collapsed"/>
               <Button Grid.Column="5" x:Name="SendButton" Style="{StaticResource AccentButtonStyle}" Padding="10,4" AutomationProperties.Name="보내기" AutomationProperties.AcceleratorKey="Enter" ToolTipService.ToolTip="Enter로 보내기 · Shift+Enter로 줄바꿈" Click="SendRequest"><FontIcon Glyph="&#xE724;" FontSize="16"/></Button>

@@ -108,6 +108,7 @@ public sealed class ConversationStore : IDisposable
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, updated TEXT NOT NULL, document TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ui_preferences(key TEXT PRIMARY KEY, value REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS quota_snapshots(provider TEXT PRIMARY KEY, document TEXT NOT NULL);
             """;
         cmd.ExecuteNonQuery();
     }
@@ -116,6 +117,29 @@ public sealed class ConversationStore : IDisposable
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT value FROM ui_preferences WHERE key='sidebar_width'";
         return cmd.ExecuteScalar() is double width && double.IsFinite(width)?width:null;
+    }
+    public QuotaSnapshot? LoadQuota(QuotaProvider provider)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT document FROM quota_snapshots WHERE provider=$provider";
+        cmd.Parameters.AddWithValue("$provider",provider.ToString());
+        if(cmd.ExecuteScalar() is not string doc)return null;
+        try
+        {
+            var saved=JsonSerializer.Deserialize<QuotaSnapshot>(doc);
+            return saved?.Groups is {Length:>0} && saved.Groups.All(g=>g?.Name is {Length:>0} &&
+                g.Windows is {Length:>0} && g.Windows.All(w=>w!=null && w.Period is {Length:>0} &&
+                    w.RemainingPercent is >=0 and <=100))?saved:null;
+        }
+        catch(JsonException){return null;}
+    }
+    public void SaveQuota(QuotaProvider provider,QuotaSnapshot snapshot)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="INSERT INTO quota_snapshots VALUES ($provider,$doc) ON CONFLICT(provider) DO UPDATE SET document=excluded.document";
+        cmd.Parameters.AddWithValue("$provider",provider.ToString());
+        cmd.Parameters.AddWithValue("$doc",JsonSerializer.Serialize(snapshot));
+        cmd.ExecuteNonQuery();
     }
     public void SaveSidebarWidth(double width)
     {

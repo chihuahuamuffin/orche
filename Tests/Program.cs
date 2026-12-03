@@ -2,6 +2,8 @@ using LocalWorkbench.Core;
 using System.Text;
 using System.Text.Json;
 
+if(Environment.GetEnvironmentVariable("ORCHE_QUOTA_FIXTURE") is string quotaFixture &&
+    args.FirstOrDefault() is "--print" or "app-server"){await QuotaCases.Provider(args,quotaFixture);return;}
 if(args.FirstOrDefault()=="acp" && Environment.GetEnvironmentVariable("ORCHE_STEER_TEST")!=null){await SteeringCases.Coordinator();return;}
 if(args.FirstOrDefault()=="app-server"){await MockAppServer.Serve();return;}
 if(args.FirstOrDefault() is "acp" or "exec")
@@ -77,6 +79,7 @@ try
     var history=store.Load().Single().Messages;
     Check(history[2].Model==carbon && history[3].Model==sol,"changing models preserves historical report attribution");
     ProjectReconnectCases.Verify(root);
+    await QuotaCases.Verify(root);
     await ParallelRuns.Verify(root);
     await CompletionCases.Run([]);
     await WorkspaceCases.Verify(root);

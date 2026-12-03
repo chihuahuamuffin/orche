@@ -57,6 +57,8 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1240,820));
         var data=Environment.GetEnvironmentVariable("NEON_WORKBENCH_STATE");
         store=new ConversationStore(string.IsNullOrWhiteSpace(data)?ConversationStore.DefaultDirectory:data);
+        foreach(var provider in Enum.GetValues<QuotaProvider>())
+            if(store.LoadQuota(provider) is {} snapshot)quotaSnapshots[provider]=snapshot;
         preferredSidebarWidth=store.LoadSidebarWidth();
         chats=store.Load();
         foreach(var chat in chats.Where(c=>c.Status.EndsWith("중",StringComparison.Ordinal)))
@@ -109,7 +111,7 @@ public sealed partial class MainWindow : Window
     internal bool CanClose => exitRequested && running==null;
     private void OnClosed(object sender,WindowEventArgs e)
     {
-        closing=true;draftTimer.Stop();activityTimer.Stop();
+        closing=true;quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
         if(current!=null)store.Save(current);
         if(running!=null){running.Status="중단됨";running.EndOpenWorkers("중단됨","앱이 종료됐습니다.");store.Save(running);}
         cancel?.Cancel();

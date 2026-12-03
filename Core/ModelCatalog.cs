@@ -74,48 +74,24 @@ public static class ModelCatalog
     }
     private static async Task<ModelList> CodexModels(string cwd,CancellationToken ct)
     {
-        using var process=LocalCli.Start(LocalCli.Find(false),["app-server","--listen","stdio://"],cwd);
-        using var cancel=ct.Register(()=>LocalCli.Stop(process));
-        var stderr=LocalCli.ErrorTail(process);
-        async Task Send(object msg)
+        await using var api=new CodexQueries(cwd,ct);
+        await api.Initialize();
+        var models=new List<ModelChoice>();
+        var result=new ModelList(models);
+        var seen=new HashSet<string>();
+        string? cursor=null;
+        do
         {
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(msg).AsMemory(),ct);
-            await process.StandardInput.FlushAsync(ct);
-        }
-        async Task<JsonNode> Request(int id,string method,object args)
-        {
-            await Send(new {id,method,@params=args});
-            while(await process.StandardOutput.ReadLineAsync(ct) is string line)
+            var page=await api.Request("model/list",new {cursor,limit=100,includeHidden=false});
+            foreach(var m in page["data"]?.AsArray()??new JsonArray())
             {
-                if(string.IsNullOrWhiteSpace(line))continue;
-                var msg=JsonNode.Parse(line);
-                if(msg?["id"]?.ToString()!=id.ToString(System.Globalization.CultureInfo.InvariantCulture))continue;
-                return msg["result"]??throw new IOException(msg["error"]?["message"]?.ToString()??"Codex 목록 조회 실패");
+                var slug=m?["model"]?.ToString()??m?["id"]?.ToString();
+                if(string.IsNullOrWhiteSpace(slug) || m?["hidden"]?.GetValue<bool>()==true || result.Levels.ContainsKey(slug))continue;
+                models.Add(new(slug,m?["displayName"]?.ToString()??slug));
+                result.Levels[slug]=CodexLevels(m?["supportedReasoningEfforts"],"reasoningEffort");
             }
-            throw new IOException("Codex 목록 연결이 종료됐습니다. "+await stderr.WaitAsync(ct));
-        }
-        try
-        {
-            await Request(1,"initialize",new {clientInfo=new {name="local-workbench",version="1.0"}});
-            await Send(new {method="initialized"});
-            var models=new List<ModelChoice>();
-            var result=new ModelList(models);
-            var seen=new HashSet<string>();
-            string? cursor=null;int id=2;
-            do
-            {
-                var page=await Request(id++,"model/list",new {cursor,limit=100,includeHidden=false});
-                foreach(var m in page["data"]?.AsArray()??new JsonArray())
-                {
-                    var slug=m?["model"]?.ToString()??m?["id"]?.ToString();
-                    if(string.IsNullOrWhiteSpace(slug) || m?["hidden"]?.GetValue<bool>()==true || result.Levels.ContainsKey(slug))continue;
-                    models.Add(new(slug,m?["displayName"]?.ToString()??slug));
-                    result.Levels[slug]=CodexLevels(m?["supportedReasoningEfforts"],"reasoningEffort");
-                }
-                cursor=page["nextCursor"]?.ToString();
-            } while(!string.IsNullOrEmpty(cursor) && seen.Add(cursor));
-            return result;
-        }
-        finally{LocalCli.Stop(process);await stderr;}
+            cursor=page["nextCursor"]?.ToString();
+        } while(!string.IsNullOrEmpty(cursor) && seen.Add(cursor));
+        return result;
     }
 }

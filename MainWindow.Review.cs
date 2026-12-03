@@ -31,7 +31,10 @@ public sealed partial class MainWindow
         bool narrow=width<780;
         bool nav=detailsOpen?reviewNav && width>=1020:narrow?smallNav:sidebarOpen;
         Sidebar.Visibility=SidebarGrip.Visibility=ToVisibility(nav);
-        LeftCol.Width=new(nav?ConstrainSidebar(preferredSidebarWidth??(width<740?160:196),width):0);
+        LeftCol.Width=new(nav?ConstrainSidebar(preferredSidebarWidth??(width<740?160:196),width):44);
+        Grid.SetColumn(QuotaRefresh,nav?1:0);
+        Grid.SetRow(QuotaRefresh,nav?0:1);
+        LocalStorageNote.Visibility=ToVisibility(nav);
         bool stacked=detailsOpen && narrow;
         Grid.SetRow(DetailsArea,stacked?1:0);
         Grid.SetColumn(DetailsArea,stacked?0:2);
@@ -45,13 +48,14 @@ public sealed partial class MainWindow
     }
     private void UpdateModelButton(double available)
     {
-        string label=current==null?"모델":current.Coordinator.Label+" → "+current.Worker.Label;
-        RouteLabel.MaxWidth=Math.Clamp(available-240,140,465);
-        RouteLabel.Text=available<500?"모델":label;
-        var stacked=available>0 && available<340;
+        if(available<=0)available=700;
+        bool stacked=available<600;
+        Grid.SetColumnSpan(ModelQuotaHint,stacked?3:1);
+        Grid.SetColumn(WritePermission,stacked?0:1);
+        Grid.SetRow(WritePermission,stacked?1:0);
         Grid.SetRow(ComposeActions,stacked?1:0);
-        Grid.SetColumn(ComposeActions,stacked?0:1);
-        ToolTipService.SetToolTip(ModelButton,(current==null?"지휘 및 작업 모델 선택":"지휘 · "+current.Coordinator.Label+"\n작업·검증 · "+current.Worker.Label)+"\n모델 선택 · Ctrl+Shift+M");
+        RouteLabel.MaxWidth=Math.Max(45,available-(stacked?38:240));
+        DrawQuota();
     }
     private void ToolbarSizeChanged(object sender,SizeChangedEventArgs e)
     {if(ready)UpdateModelButton(e.NewSize.Width);}
