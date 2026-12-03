@@ -1,0 +1,112 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using LocalWorkbench.Core;
+
+internal static class WorkspaceCases
+{
+    public static async Task Verify(string testRoot)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var ct = deadline.Token;
+        static void Check(bool ok, string what) { if (!ok) throw new Exception(what); Console.WriteLine("PASS " + what); }
+        async Task<string> Run(string dir, string tool, string[] args, string? input = null)
+        {
+            var r = await ProjectWorkspace.Command(dir, tool, args, ct, input);
+            if (r.Code != 0) throw new Exception(tool + " " + args[0] + ": " + r.Output + r.Error);
+            return r.Output;
+        }
+        string git = Directory.CreateDirectory(Path.Combine(testRoot, "git-sample")).FullName;
+        await Run(git, "git", ["init", "-q"]);
+        var source = Path.Combine(git, "source.cs");
+        await File.WriteAllTextAsync(source, "base", ct);
+        await Run(git, "git", ["add", "source.cs"]);
+        await Run(git, "git", ["-c", "user.name=Orche Test", "-c", "user.email=orche@example.invalid", "-c", "core.hooksPath=NUL", "commit", "-qm", "fixture"]);
+        await File.WriteAllTextAsync(source, "staged", ct);
+        await Run(git, "git", ["add", "source.cs"]);
+        await File.WriteAllTextAsync(source, "unstaged", ct);
+        await File.WriteAllTextAsync(Path.Combine(git, "local-only.cs"), "untracked", ct);
+        var ws = new ProjectWorkspace(git, Path.Combine(testRoot, "git-state")); await ws.Detect(ct);
+        var job = new WorkerRun { Title = "edit", Action = "edit", Task = "edit file", Paths = ["source.cs"] };
+        await ws.Prepare(job, ct);
+        Check(job.GitWorktree && File.ReadAllText(Path.Combine(job.WorkingDirectory!, "source.cs")) == "unstaged" &&
+            File.ReadAllText(Path.Combine(job.WorkingDirectory!, "local-only.cs")) == "untracked", "Git worktree sees working copy and untracked inputs");
+        File.AppendAllText(Path.Combine(job.WorkingDirectory!, "source.cs"), "+worker");
+        await ws.Seal(job, ct); await ws.Release(job);
+        var run = new RunLedger { Criteria = [new("build", "command", "dotnet build"), new("note", "review", "optional", false)] };
+        await ws.Apply(job, run, () => { }, ct);
+        await ws.Apply(job, run, () => { }, ct);
+        Check(await Run(git, "git", ["show", ":source.cs"]) == "staged" && File.ReadAllText(source) == "unstaged+worker", "partial Git staging preserved and already applied proposal accepted");
+        string sealedPath = Path.Combine(job.StagingDirectory!, "after", "source.cs");
+        File.Delete(sealedPath);
+        try { await ws.Apply(job, run, () => { }, ct); throw new Exception("accepted missing sealed file"); } catch (IOException) { }
+        Check(File.ReadAllText(source) == "unstaged+worker", "missing proposal data cannot delete user files");
+        File.AppendAllText(Path.Combine(git, ".git", "info", "exclude"), "\nlocal.cfg\n");
+        string ignored = Path.Combine(git, "local.cfg");
+        File.WriteAllText(ignored, "initial");
+        var scoped = await ws.Fingerprint(ct, ["local.cfg"]);
+        File.WriteAllText(ignored, "updated");
+        Check(scoped != await ws.Fingerprint(ct, ["local.cfg"]), "explicitly assigned Git-ignored files participate in verification");
+        var rev = await ws.Fingerprint(ct);
+        var checks = new[] { new ReviewCheck("build", "pass", "claimed") };
+        run.Record(new("worker", "ok", []), checks, rev, git);
+        Check(run.Missing(rev).Contains("build"), "a pass claim without the planned command is unverified");
+        run.Record(new("worker", "ok", [new("dotnet build", 0)]), checks, rev, git);
+        Check(run.Missing(rev).Contains("build"), "unknown command working directory cannot satisfy a root check");
+        run.Record(new("worker", "ok", [new("dotnet build", 0, git)]), checks, rev, git);
+        Check(!run.Missing(rev).Any(), "successful observed command satisfies required criterion, optional criterion can remain open");
+        File.WriteAllBytes(Path.Combine(git, "large.dat"), new byte[600000]);
+        var prior = await ws.Fingerprint(ct);
+        var stamp = File.GetLastWriteTimeUtc(Path.Combine(git, "large.dat"));
+        using (var data = File.OpenWrite(Path.Combine(git, "large.dat"))) data.WriteByte(12);
+        File.SetLastWriteTimeUtc(Path.Combine(git, "large.dat"), stamp);
+        Check(prior != await ws.Fingerprint(ct) && run.Missing(await ws.Fingerprint(ct)).Any(), "new file state invalidates evidence including large same-size same-time edits");
+
+        string? server = Environment.GetEnvironmentVariable("ORCHE_TEST_P4D");
+        if (string.IsNullOrEmpty(server))
+        {
+            var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Perforce", "DVCS", "p4d.exe");
+            if (File.Exists(installed)) server = installed;
+        }
+        if (string.IsNullOrEmpty(server)) { Console.WriteLine("SKIP disposable Perforce server (set ORCHE_TEST_P4D)"); return; }
+        string db = Directory.CreateDirectory(Path.Combine(testRoot, "p4-server")).FullName;
+        string client = Directory.CreateDirectory(Path.Combine(testRoot, "p4-client")).FullName;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+        var cfg = new ProcessStartInfo(server) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = db };
+        string endpoint = "127.0.0.1:" + port;
+        foreach (var a in new[] { "-r", db, "-p", endpoint, "-L", Path.Combine(db, "test.log"), "-J", "off", "-q" }) cfg.ArgumentList.Add(a);
+        using var daemon = Process.Start(cfg)!;
+        string[] keys = ["P4PORT", "P4CLIENT", "P4USER", "P4CONFIG", "P4CHARSET"];
+        var saved = keys.Select(Environment.GetEnvironmentVariable).ToArray();
+        try
+        {
+            string[] vals = [endpoint, "orche_fixture", "orche_fixture", "orche-test-config-unused", "none"];
+            for (int i = 0; i < keys.Length; i++) Environment.SetEnvironmentVariable(keys[i], vals[i]);
+            for (int i = 0; i < 40; i++) { if ((await ProjectWorkspace.Command(client, "p4", ["info"], ct)).Code == 0) break; await Task.Delay(100, ct); }
+            await Run(client, "p4", ["client", "-i"], "Client: orche_fixture\nOwner: orche_fixture\nRoot: " + client + "\nView:\n\t//depot/... //orche_fixture/...\n");
+            string path = Path.Combine(client, "existing.txt"), other = Path.Combine(client, "second.txt");
+            File.WriteAllText(path, "base"); File.WriteAllText(other, "second");
+            await Run(client, "p4", ["add", path, other]); await Run(client, "p4", ["submit", "-d", "isolated fixture"]);
+            var clText = await Run(client, "p4", ["change", "-i"], "Change: new\nDescription:\n\tUser changes\n");
+            var cl = System.Text.RegularExpressions.Regex.Match(clText, @"Change (\d+) created").Groups[1].Value;
+            await Run(client, "p4", ["edit", "-c", cl, path]); File.AppendAllText(path, "+user");
+            var perforce = new ProjectWorkspace(client, Path.Combine(testRoot, "p4-state")); await perforce.Detect(ct);
+            var pjob = new WorkerRun { Title = "p4", Task = "p4", Action = "edit", Paths = ["existing.txt", "second.txt"] };
+            await perforce.Prepare(pjob, ct);
+            File.AppendAllText(Path.Combine(pjob.WorkingDirectory!, "existing.txt"), "+worker");
+            File.AppendAllText(Path.Combine(pjob.WorkingDirectory!, "second.txt"), "+worker");
+            await perforce.Seal(pjob, ct); await perforce.Release(pjob);
+            await perforce.Apply(pjob, run, () => { }, ct);
+            Check(File.ReadAllText(path) == "base+user+worker" && (await Run(client, "p4", ["opened", "-c", cl])).Contains("existing.txt")
+                && run.Changelist != null && run.Changelist.ToString() != cl && (await Run(client, "p4", ["opened", "-c", run.Changelist.ToString()!])).Contains("second.txt"),
+                "existing Perforce pending CL preserved; newly opened file goes into Orche CL");
+        }
+        finally
+        {
+            for (int i = 0; i < keys.Length; i++) Environment.SetEnvironmentVariable(keys[i], saved[i]);
+            if (!daemon.HasExited) { daemon.Kill(true); await daemon.WaitForExitAsync(); }
+        }
+    }
+}

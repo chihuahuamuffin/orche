@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
     private readonly CollectionViewSource threadGroups=new(){IsSourceGrouped=true};
     private Conversation? current, running;
     private CancellationTokenSource? cancel;
+    private RunControl? runControl;
     private bool painting, importing, closing;
     private bool exitRequested;
     private bool composingText,enterCommittedComposition;
@@ -198,7 +199,8 @@ public sealed partial class MainWindow : Window
     {
         bool has=current!=null;
         Composer.IsEnabled=has;AttachButton.IsEnabled=has&&!importing;
-        SendButton.IsEnabled=has&&!importing&&running==null&&(!string.IsNullOrWhiteSpace(current!.Draft)||current.DraftFiles.Count>0);
+        SendButton.IsEnabled=has&&!importing&&(running==null || running==current && cancel?.IsCancellationRequested==false)&&(!string.IsNullOrWhiteSpace(current!.Draft)||current.DraftFiles.Count>0);
+        Composer.PlaceholderText=running!=null && current==running?"진행 중인 작업에 지시 추가":"작업을 요청하거나 결과에 이어서 질문하세요";
         StopButton.Visibility=ToVisibility(running!=null&&running==current);
         WritePermission.IsEnabled=running==null;
         ModelButton.IsEnabled=has && running!=current;
@@ -252,11 +254,20 @@ public sealed partial class MainWindow : Window
     private async void SendRequest(object sender,RoutedEventArgs e)=>await Send();
     private async Task Send()
     {
-        if(current==null || running!=null || importing)return;
+        if(current==null || importing || running!=null && current!=running)return;
         var c=current;var prompt=Composer.Text;var files=c.DraftFiles.ToArray();
         if(string.IsNullOrWhiteSpace(prompt) && files.Length==0)return;
+        if(running==c)
+        {
+            if(cancel?.IsCancellationRequested!=false || runControl==null)return;
+            if(!runControl.Post(prompt,files,u=>{
+                c.Messages.Add(new("나","추가 지시",prompt,Files:files){InputId=u.Id,RunId=c.Messages.LastOrDefault(m=>m.IsRequest)?.RunId});
+                c.Draft="";c.DraftFiles.Clear();store.Save(c);
+            }))return;
+            painting=true;Composer.Text="";painting=false;DrawCurrent();return;
+        }
         c.Draft=prompt;
-        running=c;cancel=new();draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;
+        running=c;cancel=new();runControl=new();draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;
         // Clear only the submitted draft; new text typed while the run is active stays with its conversation.
         painting=true;Composer.Text="";painting=false;
         try
@@ -265,18 +276,18 @@ public sealed partial class MainWindow : Window
                 if(closing)return;
                 store.Save(t);DrawList();if(t==current)DrawCurrent();
 
-            },cancel.Token,ShowActivity);
+            },cancel.Token,ShowActivity,runControl);
         }
         catch(Exception ex){if(!closing){Notify(ex.Message);painting=true;Composer.Text=current?.Draft??"";painting=false;}}
         finally
         {
-            cancel.Dispose();cancel=null;running=null;activity=null;activityHistory.Clear();activityTimer.Stop();
+            runControl?.Stop();runControl=null;cancel.Dispose();cancel=null;running=null;activity=null;activityHistory.Clear();activityTimer.Stop();
             if(closing)store.Dispose();
             else if(exitRequested)Close();
             else {DrawList();DrawCurrent();}
         }
     }
-    private void StopRun(object sender,RoutedEventArgs e){cancel?.Cancel();UpdateLiveActivity();}
+    private void StopRun(object sender,RoutedEventArgs e){runControl?.Stop();cancel?.Cancel();Controls();}
     private void Notify(string message){Footer.Text=message;Footer.Visibility=Visibility.Visible;}
     private void PermissionChanged(object sender,RoutedEventArgs e)
     {

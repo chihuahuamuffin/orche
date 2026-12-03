@@ -1,0 +1,32 @@
+using System.Collections.Concurrent;
+
+namespace LocalWorkbench.Core;
+
+public sealed record AdditionalInstruction(string Id, long Revision, string Text, Attachment[] Files);
+
+public sealed class RunControl
+{
+    private readonly object gate = new();
+    private readonly Queue<AdditionalInstruction> input = new();
+    private long revision;
+    private bool stopped;
+    internal event Action? InputReady;
+    public long Revision { get { lock (gate) return revision; } }
+    public bool Post(string text, Attachment[] files, Action<AdditionalInstruction>? received = null)
+    {
+        lock (gate)
+        {
+            if (stopped || string.IsNullOrWhiteSpace(text) && files.Length == 0) return false;
+            var instruction = new AdditionalInstruction(Guid.NewGuid().ToString("N"), ++revision, text, files);
+            received?.Invoke(instruction); input.Enqueue(instruction);
+        }
+        InputReady?.Invoke(); return true;
+    }
+    internal AdditionalInstruction[] Drain()
+    {
+        lock (gate) { var result = input.ToArray(); input.Clear(); return result; }
+    }
+    internal bool HasInput { get { lock (gate) return input.Count > 0; } }
+    public void Stop() { lock (gate) { stopped = true; input.Clear(); } InputReady?.Invoke(); }
+    internal ConcurrentDictionary<string, AstraTurn> Active { get; } = new();
+}

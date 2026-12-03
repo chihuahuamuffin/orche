@@ -20,6 +20,11 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public string? WorkerId { get; init; }
     public string? WorkerTitle { get; init; }
     public string? BatchId { get; init; }
+    public RunLedger? Run { get; set; }
+    public string? InputId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsRequest=>Author=="나" && Kind=="요청";
+    public string? RunId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsReviewReport => Kind=="작업 보고" && (WorkAction=="review" || (WorkAction==null && Author=="검증 Astra"));
     [System.Text.Json.Serialization.JsonIgnore]
@@ -63,7 +68,7 @@ public sealed class Conversation
     {
         foreach(var message in Messages)
         {
-            foreach(var job in message.Workers??[])
+            foreach(var job in (message.Workers??[]).Concat(message.Run?.Attempts??[]))
                 if(job.Status is "대기" or "실행 중"){job.Status=status;job.Detail=reason;}
             if(message.Changes is {State:"pending"})message.Changes=new("unavailable",[],reason);
         }

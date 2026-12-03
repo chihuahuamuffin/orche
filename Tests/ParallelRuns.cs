@@ -21,7 +21,7 @@ internal static class ParallelRuns
             if(name is "integrate-proposals" or "check-integrated")
             {
                 Require(Environment.CurrentDirectory==State,"integration must run in the real workspace");
-                var manifest=JsonNode.Parse(prompt.Split('\n')[^1])!.AsArray();
+                var manifest=name=="integrate-proposals"?JsonNode.Parse(prompt.Split('\n')[^1])!.AsArray():new JsonArray();
                 var applied=new List<string>();
                 var conflicts=new List<object>();
                 foreach(var n in Names)
@@ -77,8 +77,8 @@ internal static class ParallelRuns
             {
                 string incoming=(string)req["params"]!["prompt"]![0]!["text"]!;
                 object decision;
-                turn++;
-                if(Scenario=="resume-apply" && turn==1)
+                if(incoming.StartsWith("ORCHE_ACTIVE_TURNS"))decision=new{action="continue"};
+                else if(++turn==1 && Scenario=="resume-apply")
                 {
                     var proposalIds=JsonNode.Parse(incoming.Split('\n')[^1])!.AsArray().Select(j=>(string)j!["Id"]!).ToArray();
                     decision=new {action="integrate",report="남은 수정안 통합",task="integrate-proposals",proposalIds};
@@ -86,13 +86,14 @@ internal static class ParallelRuns
                 else if(Scenario=="resume-apply" && turn==2)decision=new {action="review",report="통합 검증",task="check-integrated"};
                 else if(Scenario=="resume-apply")decision=new {action="finish",report="재개한 수정안을 검증했습니다."};
                 else if(turn==1)
-                    decision=new {action="parallel",report="분담 계획",tasks=Names.Select((n,i)=>new {title=n,task=n,
+                    decision=new {action="parallel",report="분담 계획",criteria=EditScenario?new[]{new{id="files",kind="review",method="세 파일의 실제 내용 검사"}}:null,tasks=Names.Select((n,i)=>new {title=n,task=n,
                         action=Scenario is "overlap" or "readonly" || EditScenario?"edit":Scenario=="conflict"?"review":"inspect",
                         paths=new[]{Scenario=="overlap" && i<2?"same.cs":n+".txt"}})};
                 else if(Scenario is "overlap" or "readonly")
                     decision=new {action="blocked",report="계획 거부 확인"};
                 else if(turn==2)
                 {
+                    if(Scenario=="merge-conflict")File.WriteAllText(Path.Combine(State,"gamma.txt"),"user-edit");
                     foreach(var n in Names)Require(incoming.Contains(n=="beta" && Scenario=="partial"?"beta failure":"evidence-"+n),"missing child result "+n);
                     decision=Scenario=="resume-edits"?(object)new {action="blocked",report="통합 보류"}:EditScenario?new {action="integrate",report="통합",task="integrate-proposals"}:
                         new {action="finish",report="세 결과를 종합했습니다."};
@@ -147,7 +148,7 @@ internal static class ParallelRuns
                     if(scenario=="cancel")Require(children.All(w=>w.Status=="중지됨"),"cancel did not stop every session");
                     else Require(partialVisible && saved.Messages.Count(m=>children.Any(j=>j.Id==m.WorkerId))==3 && children.All(w=>w.Status is "완료" or "실패"),"incomplete child results");
                 }
-                if(scenario=="merge-conflict")Require(children.Count(j=>j.MergeStatus=="applied")==2 && children.Single(j=>j.Title=="gamma").MergeStatus=="conflict" && File.ReadAllText(Path.Combine(dir,"gamma.txt"))=="original","partial merge lost");
+                if(scenario=="merge-conflict")Require(children.Count(j=>j.MergeStatus=="applied")==2 && children.Single(j=>j.Title=="gamma").MergeStatus=="conflict" && File.ReadAllText(Path.Combine(dir,"gamma.txt"))=="user-edit","partial merge lost");
                 if(scenario=="resume-edits")
                 {
                     Require(children.All(j=>j.MergeStatus=="pending"),"missing pending proposals");

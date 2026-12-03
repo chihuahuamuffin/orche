@@ -87,7 +87,7 @@ public sealed partial class MainWindow
         if(current==null || request==null)return [];
         int index=current.Messages.FindIndex(m=>ReferenceEquals(m,request));
         if(index<0)return [];
-        return current.Messages.Skip(index+1).TakeWhile(m=>m.Author!="나").ToArray();
+        return current.Messages.Skip(index+1).TakeWhile(m=>!m.IsRequest).ToArray();
     }
     private static string Clip(string text,int max)=>text.Length<=max?text:text[..max].TrimEnd()+"…";
     private static string PreviewText(string text)
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
                 continue;
             }
             FlushActivity();
-            if(line.Author=="나")request=line;
+            if(line.IsRequest)request=line;
             Transcript.Children.Add(MessageView(line,request));
         }
         FlushActivity();
@@ -303,7 +303,7 @@ public sealed partial class MainWindow
     {
         if(!ready)return;
         DetailTabs.SelectedItem=detailMode switch{2=>ChangesTab,1=>ChecksTab,_=>WorkerTab};
-        var requests=current?.Messages.Where(m=>m.Author=="나").ToList()??[];
+        var requests=current?.Messages.Where(m=>m.IsRequest).ToList()??[];
         if(followLatest || inspectedRequest==null || !requests.Any(m=>ReferenceEquals(m,inspectedRequest)))
             inspectedRequest=requests.LastOrDefault();
         populatingTurns=true;

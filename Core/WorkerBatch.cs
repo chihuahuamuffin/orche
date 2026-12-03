@@ -4,6 +4,8 @@ using System.Threading.Channels;
 
 namespace LocalWorkbench.Core;
 
+public sealed record ProposalFile(string Path,string Before,string After);
+
 public sealed class WorkerRun : INotifyPropertyChanged
 {
     public string Id { get; init; }=Guid.NewGuid().ToString("N");
@@ -12,7 +14,15 @@ public sealed class WorkerRun : INotifyPropertyChanged
     public required string Task { get; init; }
     public string[]? Paths { get; init; }
     public string? SessionId { get; set; }
+    public string? TurnId { get; set; }
     public string? StagingDirectory { get; set; }
+    public string? WorkingDirectory { get; set; }
+    public ProposalFile[]? Manifest { get; set; }
+    internal bool IsolatedCheck { get; set; }
+    public bool GitWorktree { get; set; }
+    public bool Optional { get; init; }
+    public bool RequiresSelection { get; set; }
+    public bool Adopted { get; set; }
     public string? MergeStatus { get; set; }
     private string status="대기", detail="작업자 첫 응답 대기";
     public string Status { get=>status; set=>Set(ref status,value); }
@@ -26,7 +36,7 @@ public sealed class WorkerRun : INotifyPropertyChanged
     }
 }
 
-internal sealed record WorkerEvent(int Index,string? Detail=null,string? Session=null,WorkerAnswer? Answer=null,string? Error=null,bool Cancelled=false);
+internal sealed record WorkerEvent(int Index,string? Detail=null,string? Session=null,WorkerAnswer? Answer=null,string? Error=null,bool Cancelled=false,string? Turn=null,bool Wake=false);
 
 internal static class WorkerBatch
 {
@@ -43,12 +53,10 @@ internal static class WorkerBatch
         }
         if(!jobs.Any(j=>j.Action=="edit"))return null;
         if(!allowWrite)return "사용자가 읽기 전용으로 설정했습니다. 파일 수정은 실행할 수 없습니다.";
-        if(jobs.Length==1)return null;
-        if(jobs.Any(j=>j.Action!="edit"))return "독립적인 수정끼리만 병렬 실행하고 조사·검증은 수정 전후에 별도로 요청하세요.";
         var assigned=new List<string>();
-        foreach(var j in jobs)
+        foreach(var j in jobs.Where(j=>j.Action=="edit"))
         {
-            if(j.Paths is not {Length:>0})return "병렬 수정에는 각 작업의 담당 상대 경로 paths가 필요합니다.";
+            if(j.Paths is not {Length:>0})return "수정할 파일의 프로젝트 상대 경로를 paths에 지정하세요.";
             var own=new List<string>();
             foreach(var path in j.Paths)
             {
@@ -61,22 +69,22 @@ internal static class WorkerBatch
                 {
                     full=Path.Combine(full,segment);
                     if((File.Exists(full) || Directory.Exists(full)) && File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint))
-                        return "연결 경로의 수정은 한 세션에서 실행하세요.";
+                        return "연결 경로는 수정 대상으로 지정할 수 없습니다.";
                 }
                 if(Directory.Exists(full))return "병렬 수정의 paths에는 디렉터리 대신 작성할 파일들을 지정하세요.";
                 var normalized=string.Join('/',segments)+"/";
-                if(assigned.Any(other=>other.StartsWith(normalized,StringComparison.OrdinalIgnoreCase) || normalized.StartsWith(other,StringComparison.OrdinalIgnoreCase)))
+                if(!j.Optional && assigned.Any(other=>other.StartsWith(normalized,StringComparison.OrdinalIgnoreCase) || normalized.StartsWith(other,StringComparison.OrdinalIgnoreCase)))
                     return "병렬 수정의 담당 경로가 겹칩니다. 범위를 나누거나 순서대로 맡기세요.";
                 own.Add(normalized);
             }
-            assigned.AddRange(own);
+            if(!j.Optional)assigned.AddRange(own);
         }
         return null;
     }
 
     // Producers own independent CLI processes. Only the consumer updates the chat, SQLite and the UI.
     internal static async IAsyncEnumerable<WorkerEvent> Execute(WorkerRun[] jobs,string[] briefs,
-        string project,ModelChoice model,Attachment[] files,[EnumeratorCancellation] CancellationToken ct)
+        string project,ModelChoice model,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct)
     {
         using var group=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var channel=Channel.CreateUnbounded<WorkerEvent>(new(){SingleReader=true});
@@ -87,9 +95,12 @@ internal static class WorkerBatch
             {
                 group.Token.ThrowIfCancellationRequested();
                 var job=jobs[index];
-                string cwd=job.StagingDirectory==null?project:Path.Combine(job.StagingDirectory,"after");
-                var answer=await AstraClient.Run(cwd,briefs[index],job.Action=="edit",model,files,group.Token,
-                    detail=>Send(new(index,Detail:detail)),session=>Send(new(index,Session:session)));
+                string cwd=job.WorkingDirectory??project;
+                await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)));
+                control.Active[job.Id]=turn;
+                WorkerAnswer answer;
+                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck,model,files,group.Token);}
+                finally{control.Active.TryRemove(job.Id,out _);}
                 Send(new(index,Answer:answer));
             }
             catch(Exception) when(group.IsCancellationRequested){Send(new(index,Cancelled:true));}
@@ -100,32 +111,12 @@ internal static class WorkerBatch
             try{await Task.WhenAll(Enumerable.Range(0,jobs.Length).Select(i=>Task.Run(()=>RunOne(i))));}
             finally{channel.Writer.TryComplete();}
         }
+        void Wake()=>channel.Writer.TryWrite(new(-1,Wake:true));
+        control.InputReady+=Wake;
+        if(control.HasInput)Wake();
         var producer=Produce();
         try{await foreach(var item in channel.Reader.ReadAllAsync())yield return item;}
-        finally{group.Cancel();await producer;}
+        finally{control.InputReady-=Wake;group.Cancel();await producer;}
     }
 
-    internal static async Task PrepareEdits(WorkerRun[] jobs,string project,string state,CancellationToken ct)
-    {
-        foreach(var job in jobs)
-        {
-            string area=Path.Combine(state,"parallel-edits",job.Id);
-            string before=Path.Combine(area,"before"), after=Path.Combine(area,"after");
-            Directory.CreateDirectory(before);Directory.CreateDirectory(after);
-            job.StagingDirectory=area;
-            foreach(string path in job.Paths!)
-            {
-                ct.ThrowIfCancellationRequested();
-                string source=Path.Combine(project,path);
-                string original=Path.Combine(before,path), copy=Path.Combine(after,path);
-                Directory.CreateDirectory(Path.GetDirectoryName(original)!);
-                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                if(!File.Exists(source))continue;
-                using(var input=File.OpenRead(source))
-                using(var output=File.Create(original))await input.CopyToAsync(output,ct);
-                using(var input=File.OpenRead(original))
-                using(var output=File.Create(copy))await input.CopyToAsync(output,ct);
-            }
-        }
-    }
 }

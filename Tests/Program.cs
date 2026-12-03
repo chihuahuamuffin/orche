@@ -2,9 +2,12 @@ using LocalWorkbench.Core;
 using System.Text;
 using System.Text.Json;
 
+if(args.FirstOrDefault()=="acp" && Environment.GetEnvironmentVariable("ORCHE_STEER_TEST")!=null){await SteeringCases.Coordinator();return;}
+if(args.FirstOrDefault()=="app-server"){await MockAppServer.Serve();return;}
 if(args.FirstOrDefault() is "acp" or "exec")
 {
-    await ParallelRuns.Provider(args);
+    if(Environment.GetEnvironmentVariable("ORCHE_REVIEW_CASE")!=null)await CompletionCases.Run(args);
+    else await ParallelRuns.Provider(args);
     return;
 }
 
@@ -13,6 +16,8 @@ void Check(bool condition,string name)
     if(!condition)throw new InvalidOperationException(name);
     Console.WriteLine("PASS "+name);
 }
+var previousP4=Environment.GetEnvironmentVariable("P4PORT");
+Environment.SetEnvironmentVariable("P4PORT","127.0.0.1:1");
 var root=Directory.CreateTempSubdirectory("workbench-diff-").FullName;
 try
 {
@@ -72,5 +77,16 @@ try
     var history=store.Load().Single().Messages;
     Check(history[2].Model==carbon && history[3].Model==sol,"changing models preserves historical report attribution");
     await ParallelRuns.Verify(root);
+    await CompletionCases.Run([]);
+    await WorkspaceCases.Verify(root);
+    await SteeringCases.Verify(root);
 }
-finally {Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();Directory.Delete(root,true);}
+finally
+{
+    Environment.SetEnvironmentVariable("P4PORT",previousP4);
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+    // Git object files in the disposable fixture are read-only on Windows.
+    foreach(var file in Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories))
+        if(File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly))File.SetAttributes(file,File.GetAttributes(file)&~FileAttributes.ReadOnly);
+    Directory.Delete(root,true);
+}
