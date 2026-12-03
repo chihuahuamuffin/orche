@@ -7,7 +7,8 @@
       <SolidColorBrush x:Key="StudioRaised" Color="#FFFFFF"/>
       <SolidColorBrush x:Key="StudioBubble" Color="#EEE6FA"/>
       <SolidColorBrush x:Key="StudioLine" Color="#D9D0E5"/>
-      <SolidColorBrush x:Key="StudioAccent" Color="#6031A9"/>
+      <Color x:Key="StudioAccentColor">#6031A9</Color>
+      <SolidColorBrush x:Key="StudioAccent" Color="{StaticResource StudioAccentColor}"/>
       <SolidColorBrush x:Key="StudioSelected" Color="#E6DAF7"/>
       <SolidColorBrush x:Key="StudioSelectedHover" Color="#DCCCF4"/>
       <SolidColorBrush x:Key="AccentButtonBackground" Color="#7040C0"/>
@@ -34,7 +35,8 @@
       <SolidColorBrush x:Key="StudioRaised" Color="#25212D"/>
       <SolidColorBrush x:Key="StudioBubble" Color="#31273D"/>
       <SolidColorBrush x:Key="StudioLine" Color="#42394E"/>
-      <SolidColorBrush x:Key="StudioAccent" Color="#C9ABFF"/>
+      <Color x:Key="StudioAccentColor">#C9ABFF</Color>
+      <SolidColorBrush x:Key="StudioAccent" Color="{StaticResource StudioAccentColor}"/>
       <SolidColorBrush x:Key="StudioSelected" Color="#392B4A"/>
       <SolidColorBrush x:Key="StudioSelectedHover" Color="#483659"/>
       <SolidColorBrush x:Key="AccentButtonBackground" Color="#C2A0FC"/>

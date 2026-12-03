@@ -78,7 +78,24 @@
       <Border x:Name="Sidebar" Padding="10,14" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource StudioLine}" Background="{ThemeResource StudioRail}">
         <Grid RowSpacing="7">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <TextBox x:Name="SearchBox" PlaceholderText="대화 검색" AutomationProperties.Name="대화 검색" AutomationProperties.AcceleratorKey="Ctrl+K" ToolTipService.ToolTip="대화 검색 · Ctrl+K" TextChanged="SearchChanged"/>
+          <TextBox x:Name="SearchBox" PlaceholderText="대화 검색" AutomationProperties.Name="대화 검색" AutomationProperties.AcceleratorKey="Ctrl+K" ToolTipService.ToolTip="대화 검색 · Ctrl+K" TextChanged="SearchChanged">
+            <TextBox.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.ThemeDictionaries>
+                  <ResourceDictionary x:Key="Default">
+                    <LinearGradientBrush x:Key="TextControlBorderBrushFocused" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                      <LinearGradientBrush.RelativeTransform><ScaleTransform ScaleY="-1" CenterY="0.5"/></LinearGradientBrush.RelativeTransform>
+                      <GradientStop Offset="1" Color="{ThemeResource StudioAccentColor}"/>
+                      <GradientStop Offset="1" Color="{ThemeResource ControlStrokeColorDefault}"/>
+                    </LinearGradientBrush>
+                  </ResourceDictionary>
+                  <ResourceDictionary x:Key="HighContrast">
+                    <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="SystemControlHighlightAccentBrush"/>
+                  </ResourceDictionary>
+                </ResourceDictionary.ThemeDictionaries>
+              </ResourceDictionary>
+            </TextBox.Resources>
+          </TextBox>
           <Grid Grid.Row="1">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="프로젝트" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="8,0"/>
