@@ -44,6 +44,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ChatScroll.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty,(_,_)=>QueueTranscriptScroll());
+        ChatScroll.ViewChanged+=TranscriptViewChanged;
         ExtendsContentIntoTitleBar=true;
         SetTitleBar(DragRegion);
         Surface.ActualThemeChanged+=(_,_)=>UpdateCaptionTheme();
@@ -138,11 +140,13 @@ public sealed partial class MainWindow : Window
     {
         if(current!=null)store.Save(current);
         current=c;selectedWorker=null;inspectedRequest=null;expanded.Clear();openWorkLogs.Clear();
+        followTranscriptEnd=true;lastTranscriptOffset=0;
         followLatest=true;detailMode=0;detailsOpen=false;
         Footer.Visibility=Visibility.Collapsed;
         painting=true;
         try{Composer.Text=c?.Draft??"";}finally{painting=false;}
         LayoutPanels();DrawList();DrawCurrent();
+        QueueTranscriptScroll();
     }
     private void SearchChanged(object sender,TextChangedEventArgs e){if(ready)DrawList();}
     private static string Since(DateTimeOffset time)

@@ -16,6 +16,9 @@ public sealed partial class MainWindow
         public override string ToString()=>Label;
     }
     private bool smallNav,reviewNav;
+    private bool followTranscriptEnd=true,transcriptScrollQueued;
+    private double lastTranscriptOffset;
+    private const double EndTolerance=2;
     private readonly HashSet<ChatLine> openWorkLogs=new(ReferenceEqualityComparer.Instance);
 
     private void LayoutPanels()
@@ -112,7 +115,6 @@ public sealed partial class MainWindow
     }
     private void DrawCurrent()
     {
-        bool atBottom=ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset<32;
         ProjectName.Text=current==null?App.DisplayName:PName(current.Project);
         ChatTitle.Text=current?.Title??"프로젝트 열기";
         UpdateModelButton(ComposeTools.ActualWidth);
@@ -132,7 +134,38 @@ public sealed partial class MainWindow
             foreach(var file in current.DraftFiles)DraftAttachments.Children.Add(SmallButton(file.Name,()=>Preview(file,true)));
         }
         DrawDetails();Controls();
-        if(atBottom)DispatcherQueue.TryEnqueue(()=>{if(!closing)ChatScroll.ChangeView(null,ChatScroll.ScrollableHeight,null,true);});
+    }
+    private void TranscriptViewChanged(object? sender,ScrollViewerViewChangedEventArgs e)
+    {
+        double offset=ChatScroll.VerticalOffset;
+        if(ChatScroll.ScrollableHeight-offset<=EndTolerance)followTranscriptEnd=true;
+        else if(offset<lastTranscriptOffset)followTranscriptEnd=false;
+        lastTranscriptOffset=offset;
+        UpdateLatestButton();
+    }
+    private void UpdateLatestButton()
+    {
+        LatestMessageButton.Visibility=ToVisibility(!followTranscriptEnd && current?.Messages.Count>0 &&
+            ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance);
+    }
+    private void QueueTranscriptScroll()
+    {
+        if(transcriptScrollQueued || closing)return;
+        // Read the measured extent after layout. More content can arrive before this callback runs.
+        transcriptScrollQueued=DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,()=>{
+            transcriptScrollQueued=false;
+            if(closing)return;
+            if(ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset<=EndTolerance)followTranscriptEnd=true;
+            else if(followTranscriptEnd)
+                ChatScroll.ChangeView(null,ChatScroll.ScrollableHeight,null,true);
+            UpdateLatestButton();
+        });
+    }
+    private void GoToLatestMessage(object sender,RoutedEventArgs e)
+    {
+        followTranscriptEnd=true;
+        if(LatestMessageButton.FocusState==FocusState.Keyboard)Composer.Focus(FocusState.Keyboard);
+        QueueTranscriptScroll();
     }
     private static bool IsOutcome(ChatLine line)=>line.Kind is "직접 답변" or "최종 보고" or "미해결 보고" or "오류" or "중지" or "반복 한도" or "복구";
     private static bool IsActivity(ChatLine line)=>line.Kind is "작업 보고" or "작업 실패" || line.Kind.StartsWith("위임",StringComparison.Ordinal);
