@@ -45,6 +45,10 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        panTimer=DispatcherQueue.CreateTimer();
+        panTimer.Interval=TimeSpan.FromMilliseconds(16);
+        panTimer.Tick+=(_,_)=>ScrollPan();
+        Surface.AddHandler(UIElement.PointerPressedEvent,new PointerEventHandler(PanPressed),true);
         ChatScroll.RegisterPropertyChangedCallback(ScrollViewer.ScrollableHeightProperty,(_,_)=>QueueTranscriptScroll());
         ChatScroll.ViewChanged+=TranscriptViewChanged;
         ChatScroll.SizeChanged+=(_,_)=>QueueTranscriptScroll();
@@ -95,7 +99,7 @@ public sealed partial class MainWindow : Window
         Composer.PreviewKeyDown+=ComposerEnter;
         Composer.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler(InputKey),true);
         Surface.PreviewKeyDown+=WindowShortcut;
-        Activated+=(_,e)=>{if(e.WindowActivationState!=WindowActivationState.Deactivated)QueueTranscriptScroll();};
+        Activated+=(_,e)=>{if(e.WindowActivationState==WindowActivationState.Deactivated)StopPan();else QueueTranscriptScroll();};
         Closed+=OnClosed;
         ready=true;
         Surface.Loaded+=(_,_)=>{LayoutPanels();ScheduleQuota();};
@@ -123,6 +127,7 @@ public sealed partial class MainWindow : Window
     internal bool CanClose => exitRequested && running==null;
     private void OnClosed(object sender,WindowEventArgs e)
     {
+        StopPan();
         closing=true;quotaTimer.Stop();quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
         if(current!=null)store.Save(current);
         if(running!=null){running.Status="중단됨";running.EndOpenWorkers("중단됨","앱이 종료됐습니다.");store.Save(running);}
@@ -195,6 +200,7 @@ public sealed partial class MainWindow : Window
     }
     private void Switch(Conversation? c)
     {
+        StopPan();
         if(current!=null)store.Save(current);
         current=c;selectedWorker=null;inspectedRequest=null;expanded.Clear();openWorkLogs.Clear();
         followTranscriptEnd=true;lastTranscriptOffset=0;

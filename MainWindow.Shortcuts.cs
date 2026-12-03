@@ -24,6 +24,11 @@ public sealed partial class MainWindow
 
     private void WindowShortcut(object sender, KeyRoutedEventArgs e)
     {
+        if(panTarget!=null)
+        {
+            StopPan();
+            if(e.OriginalKey==VirtualKey.Escape){e.Handled=true;return;}
+        }
         if (!ready || closing || composingText || e.Handled) return;
         var key = e.OriginalKey;
         bool ctrl = KeyDown(VirtualKey.Control);

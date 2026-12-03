@@ -334,9 +334,17 @@
             <SelectorBarItem x:Name="WorkerTab" Text="작업자" Tag="0"/>
           </SelectorBar>
           <ComboBox x:Name="TurnPicker" Grid.Row="1" AutomationProperties.Name="검토할 요청" HorizontalAlignment="Stretch" SelectionChanged="TurnChanged"/>
-          <ScrollViewer Grid.Row="2" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Details" Spacing="9"/></ScrollViewer>
+          <ScrollViewer x:Name="DetailScroll" Grid.Row="2" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Details" Spacing="9"/></ScrollViewer>
         </Grid>
       </Border>
     </Grid>
+    <Canvas x:Name="PanLayer" Grid.RowSpan="2" Background="Transparent" Visibility="Collapsed"
+            PointerMoved="PanMoved" PointerExited="PanExited">
+      <Grid x:Name="PanAnchor" Width="26" Height="26" IsHitTestVisible="False" AutomationProperties.Name="자동 스크롤 기준점">
+        <Ellipse Fill="{ThemeResource StudioRaised}" Stroke="{ThemeResource StudioAccent}"/>
+        <Path Width="8" Height="16" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Fill="{ThemeResource StudioAccent}" Data="M 0,5 L 4,1 L 8,5 Z M 3,8 L 5,8 L 5,10 L 3,10 Z M 0,13 L 8,13 L 4,17 Z"/>
+      </Grid>
+    </Canvas>
   </Grid>
 </Window>
