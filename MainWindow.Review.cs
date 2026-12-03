@@ -157,6 +157,7 @@ public sealed partial class MainWindow
         else if(offset<lastTranscriptOffset)followTranscriptEnd=false;
         lastTranscriptOffset=offset;
         UpdateLatestButton();UpdateMessageIndex();
+        if(!e.IsIntermediate)ReadVisibleResult();
     }
     private void UpdateLatestButton()
     {
@@ -174,6 +175,7 @@ public sealed partial class MainWindow
             else if(followTranscriptEnd)
                 ChatScroll.ChangeView(null,ChatScroll.ScrollableHeight,null,true);
             UpdateLatestButton();UpdateMessageIndex();
+            ReadVisibleResult();
         });
     }
     private void GoToLatestMessage(object sender,RoutedEventArgs e)

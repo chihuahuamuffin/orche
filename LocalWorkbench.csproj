@@ -28,6 +28,18 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <ProjectReference Include="Core/Workbench.Core.csproj" />
   </ItemGroup>
+  <!-- SDK 2.1 ships the resource needed for unpackaged toast registration only inside its framework MSIX. -->
+  <Target Name="IncludeNotificationRuntimeResource" BeforeTargets="AssignTargetPaths" Condition="'$(WindowsAppSDKSelfContained)' == 'true'">
+    <PropertyGroup>
+      <NotificationResource>Microsoft.WindowsAppRuntime.Insights.Resource.dll</NotificationResource>
+    </PropertyGroup>
+    <Unzip SourceFiles="$(MicrosoftWindowsAppSDKPackageDir)tools\MSIX\win10-x64\Microsoft.WindowsAppRuntime.2.msix"
+           DestinationFolder="$(IntermediateOutputPath)notification" Include="$(NotificationResource)" />
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)notification\$(NotificationResource)" Link="$(NotificationResource)"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
   <Target Name="PublishWorkbenchXaml" AfterTargets="ComputeFilesToPublish">
     <ItemGroup>
       <WorkbenchXaml Include="$(TargetDir)*.xbf;$(TargetDir)$(AssemblyName).pri" />

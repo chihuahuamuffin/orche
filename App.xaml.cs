@@ -68,6 +68,8 @@ public partial class App : Application
         SetForegroundWindow(hwnd);
     }
     private delegate bool EnumWindow(nint hwnd,nint unused);
+    internal static bool IsForegroundWindow(nint hwnd)=>GetForegroundWindow()==hwnd && !IsIconic(hwnd);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool PostMessage(nint hwnd,uint message,nint wParam,nint lParam);

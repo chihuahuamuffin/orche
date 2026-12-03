@@ -69,6 +69,7 @@ public sealed partial class MainWindow : Window
         {
             chat.EndOpenWorkers("중단됨","앱 종료 전에 최종 결과가 도착하지 않았습니다.");
             chat.Status="중단됨";
+            chat.UnreadResultTag=NewResultTag();
             chat.Messages.Add(new("실행기","복구","이전 실행이 종료됐습니다. 작업 공간의 변경을 확인한 후 이어서 요청하세요."));
             store.Save(chat);
         }
@@ -94,6 +95,7 @@ public sealed partial class MainWindow : Window
         Composer.PreviewKeyDown+=ComposerEnter;
         Composer.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler(InputKey),true);
         Surface.PreviewKeyDown+=WindowShortcut;
+        Activated+=(_,e)=>{if(e.WindowActivationState!=WindowActivationState.Deactivated)QueueTranscriptScroll();};
         Closed+=OnClosed;
         ready=true;
         Surface.Loaded+=(_,_)=>{LayoutPanels();ScheduleQuota();};
@@ -342,8 +344,14 @@ public sealed partial class MainWindow : Window
         {
             await new WorkbenchRunner().Run(c,prompt,files,WritePermission.IsChecked==true,store.DirectoryPath,t=>{
                 if(closing)return;
+                bool background=false;
+                if(!exitRequested && t.Status is ("완료" or "실패" or "미해결"))
+                {
+                    background=!IsForeground;
+                    if(background || t!=current || !followTranscriptEnd)t.UnreadResultTag=NewResultTag();
+                }
                 store.Save(t);DrawList();if(t==current)DrawCurrent();
-
+                if(background)BackgroundResult?.Invoke(t);
             },cancel.Token,ShowActivity,runControl);
         }
         catch(Exception ex){if(!closing){Notify(ex.Message);painting=true;Composer.Text=current?.Draft??"";painting=false;}}
@@ -357,6 +365,26 @@ public sealed partial class MainWindow : Window
     }
     private void StopRun(object sender,RoutedEventArgs e){runControl?.Stop();cancel?.Cancel();Controls();}
     private void Notify(string message){Footer.Text=message;Footer.Visibility=Visibility.Visible;}
+
+    internal event Action<Conversation>? BackgroundResult;
+    internal event Action<string>? ResultRead;
+    private static string NewResultTag()=>Guid.NewGuid().ToString("N")[..16];
+    private bool IsForeground=>AppWindow.IsVisible && App.IsForegroundWindow(WindowNative.GetWindowHandle(this));
+    private void ReadVisibleResult()
+    {
+        if(closing || !ready || !Surface.IsLoaded || current?.UnreadResultTag is not string tag ||
+            !followTranscriptEnd || !IsForeground || ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance)return;
+        current.UnreadResultTag=null;
+        store.Save(current);
+        DrawList();
+        ResultRead?.Invoke(tag);
+    }
+    internal void OpenResult(string chatId)
+    {
+        if(exitRequested || chats.FirstOrDefault(c=>c.Id==chatId) is not {} chat)return;
+        SearchBox.Text="";
+        Switch(chat);
+    }
     private void PermissionChanged(object sender,RoutedEventArgs e)
     {
         var toggle=(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)sender;

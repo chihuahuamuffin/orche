@@ -16,16 +16,21 @@ public sealed class SidebarEntry(Conversation chat) : System.ComponentModel.INot
     public Conversation Chat=>chat;
     public string Title { get; private set; }="";
     public string Meta { get; private set; }="";
-    public string AccessibleName=>Title+" · "+chat.Status;
+    public string AccessibleName=>Title+" · "+chat.Status+(HasUnreadResult?" · "+UnreadLabel:"");
     public Visibility Indicator { get; private set; }
     public bool IsRunning { get; private set; }
     public Visibility ActivityVisibility=>IsRunning?Visibility.Visible:Visibility.Collapsed;
+    private bool HasUnreadResult { get; set; }
+    public string UnreadLabel=>chat.Status=="완료"?"읽지 않은 응답":"확인이 필요한 결과";
+    public Visibility UnreadVisibility=>HasUnreadResult && !IsRunning?Visibility.Visible:Visibility.Collapsed;
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public void Update(string meta,bool selected,bool running)
     {
         var indicator=selected?Visibility.Visible:Visibility.Collapsed;
-        if(Title==chat.Title && Meta==meta && Indicator==indicator && IsRunning==running)return;
+        bool unread=chat.UnreadResultTag!=null;
+        if(Title==chat.Title && Meta==meta && Indicator==indicator && IsRunning==running && HasUnreadResult==unread)return;
         Title=chat.Title;Meta=meta;Indicator=indicator;IsRunning=running;
+        HasUnreadResult=unread;
         PropertyChanged?.Invoke(this,new(string.Empty));
     }
     public override string ToString()=>AccessibleName;

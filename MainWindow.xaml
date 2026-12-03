@@ -167,6 +167,11 @@
                 <ProgressRing x:Name="SessionActivityRing" Grid.Column="2" Width="14" Height="14" MinWidth="0" MinHeight="0"
                               IsActive="{Binding IsRunning,Mode=OneWay}" Visibility="{Binding ActivityVisibility,Mode=OneWay}"
                               Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="작업 진행 중"/>
+                <Grid Grid.Column="2" Width="14" Height="18" VerticalAlignment="Center" Background="Transparent"
+                      Visibility="{Binding UnreadVisibility,Mode=OneWay}" ToolTipService.ToolTip="{Binding UnreadLabel}"
+                      AutomationProperties.Name="{Binding UnreadLabel}" AutomationProperties.AutomationId="UnreadResult">
+                  <Ellipse Width="8" Height="8" Fill="{ThemeResource StudioAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
               </Grid>
             </DataTemplate></ListView.ItemTemplate>
           </ListView>

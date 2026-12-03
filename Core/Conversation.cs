@@ -58,6 +58,7 @@ public sealed class Conversation
     public string? ReconnectedFrom { get; set; }
     public string Title { get; set; } = "새 대화";
     public string Status { get; set; } = "대기";
+    public string? UnreadResultTag { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public string? NeonSession { get; set; }
     public bool RestoreCoordinatorDefault { get; set; }

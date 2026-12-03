@@ -1,5 +1,9 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
+using LocalWorkbench.Core;
+using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
+using Microsoft.Windows.AppNotifications.Builder;
 using Microsoft.UI.Windowing;
 using Forms = System.Windows.Forms;
 using WinRT.Interop;
@@ -14,6 +18,8 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     private readonly Icon? applicationIcon;
     private readonly Forms.ContextMenuStrip menu = new();
     private readonly Forms.NotifyIcon icon;
+    private AppNotificationManager? notifications;
+    private string? balloonChatId;
 
     public TrayIcon(MainWindow window)
     {
@@ -29,6 +35,62 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
         icon.MouseClick+=(_,e)=>{if(e.Button==Forms.MouseButtons.Left)Restore();};
         AssignHandle(WindowNative.GetWindowHandle(window));
         appWindow.Closing+=OnClosing;
+        window.BackgroundResult+=ShowResult;
+        window.ResultRead+=DismissResult;
+        icon.BalloonTipClicked+=(_,_)=>{if(balloonChatId!=null)OpenResult(balloonChatId);};
+        RegisterNotifications();
+    }
+
+    private void RegisterNotifications()
+    {
+        try
+        {
+            if(!AppNotificationManager.IsSupported())return;
+            var manager=AppNotificationManager.Default;
+            manager.NotificationInvoked+=NotificationInvoked;
+            try {manager.Register(App.DisplayName,new Uri(Path.Combine(AppContext.BaseDirectory,"Assets","Orche.png")));}
+            catch {manager.NotificationInvoked-=NotificationInvoked;throw;}
+            notifications=manager;
+            if(AppInstance.GetCurrent().GetActivatedEventArgs().Data is AppNotificationActivatedEventArgs args)
+                NotificationInvoked(manager,args);
+        }
+        catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
+    }
+    private void NotificationInvoked(AppNotificationManager sender,AppNotificationActivatedEventArgs args)
+    {
+        if(args.Arguments.TryGetValue("chat",out var chatId))
+            window.DispatcherQueue.TryEnqueue(()=>OpenResult(chatId));
+    }
+    private void OpenResult(string chatId)
+    {
+        if(window.ExitRequested)return;
+        window.OpenResult(chatId);
+        Restore();
+    }
+    private void ShowResult(Conversation chat)
+    {
+        string title=chat.Status switch {"완료"=>"새 응답이 도착했습니다","실패"=>"작업이 실패했습니다",_=>"작업을 확인해 주세요"};
+        string context=new DirectoryInfo(chat.Project).Name+" · "+chat.Title;
+        try
+        {
+            if(notifications!=null)
+            {
+                var alert=new AppNotificationBuilder().AddArgument("chat",chat.Id)
+                    .AddText(title).AddText(context).BuildNotification();
+                alert.Tag=chat.UnreadResultTag!;
+                notifications.Show(alert);
+                return;
+            }
+        }
+        catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
+        balloonChatId=chat.Id;
+        icon.ShowBalloonTip(5000,title,context,Forms.ToolTipIcon.None);
+    }
+    private async void DismissResult(string tag)
+    {
+        if(notifications==null)return;
+        try {await notifications.RemoveByTagAsync(tag);}
+        catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
     }
 
     protected override void WndProc(ref Forms.Message message)
@@ -51,6 +113,13 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     public void Dispose()
     {
         appWindow.Closing-=OnClosing;
+        window.BackgroundResult-=ShowResult;
+        window.ResultRead-=DismissResult;
+        if(notifications!=null)
+        {
+            notifications.NotificationInvoked-=NotificationInvoked;
+            notifications.Unregister();
+        }
         ReleaseHandle();
         icon.Visible=false;
         icon.Dispose();
