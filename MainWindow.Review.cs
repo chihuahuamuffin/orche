@@ -100,15 +100,6 @@ public sealed partial class MainWindow
         return current.Messages.Skip(index+1).TakeWhile(m=>!m.IsRequest).ToArray();
     }
     private static string Clip(string text,int max)=>text.Length<=max?text:text[..max].TrimEnd()+"…";
-    private static int PreviewLength(string text)
-    {
-        int end=Math.Min(text.Length,360),lines=1;
-        for(int i=0;i<end;i++)
-            if(text[i]=='\n' && ++lines>4){end=i;break;}
-        if(end==text.Length)return end;
-        if(end>0 && char.IsHighSurrogate(text[end-1]))end--;
-        return text.AsSpan(0,end).TrimEnd().Length;
-    }
     private static List<ReviewCheck> LatestChecks(IEnumerable<ChatLine> reports)=>
         ReviewCheck.Latest(reports);
     private static List<ChatLine> ReviewsSinceLastEdit(IReadOnlyList<ChatLine> turn)=>
@@ -322,12 +313,12 @@ public sealed partial class MainWindow
         tile.Children.Add(caption);
         var report=new ReportText(string.IsNullOrWhiteSpace(line.Text) && line.Files?.Length>0?"첨부 파일":line.Text);
         string value=report.Plain;
-        int previewLength=line.Kind=="직접 답변"?value.Length:PreviewLength(value);
+        var fold=report.Collapsed(line.Kind,line.Notification?.Question);
         var body=Text("",14);
         void RenderBody(bool full)
         {
-            bool clipped=!full && previewLength<value.Length;
-            report.Render(body,clipped?previewLength:value.Length,clipped);
+            if(full)report.Render(body,value.Length);
+            else report.Render(body,fold);
         }
         RenderBody(expanded.Contains(line));
         if(value.Length>0)tile.Children.Add(body);
@@ -337,7 +328,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(cards,"병렬 작업 세션");
             tile.Children.Add(cards);
         }
-        if(previewLength<value.Length)
+        if(fold.HeadEnd<fold.TailStart)
         {
             var toggle=new Button{Content="보고 전문 펼치기",Padding=new(6,2,6,2),FontSize=12};
             void Update(){bool full=expanded.Contains(line);RenderBody(full);toggle.Content=full?"전문 접기":"보고 전문 펼치기";}
