@@ -7,6 +7,7 @@ public sealed class PmTask
     public string Id { get; set; }=Guid.NewGuid().ToString("N");
     public string Title { get; set; }="";
     public long RecoveryVersion {get;set;}
+    public string? ResumeReplyTo {get;set;}
     public string? RecoveryInstruction {get;set;}
     public string? UserInstruction {get;set;}
     public Attachment[] UserFiles {get;set;}=[];

@@ -53,7 +53,8 @@ internal static class MockAppServer
                 else if(prompt.StartsWith("fixture-approval-"))
                 {
                     Emit(new {id="approve",method="item/commandExecution/requestApproval",@params=new {threadId=thread,turnId=turn,command=Environment.GetEnvironmentVariable("ORCHE_COMBINED_P4")=="1" ? $"p4 -p example:1666 -u tester -c project where Assets/{thread}.cs" : prompt.StartsWith("fixture-approval-different")?"git diff":"git status"}});
-                    answer=await permission.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    var approvalTimeout=Environment.GetEnvironmentVariable("ORCHE_TEST_PM_ASK")=="1"?45:10;
+                    answer=await permission.Task.WaitAsync(TimeSpan.FromSeconds(approvalTimeout));
                     if(prompt.StartsWith("fixture-approval-allow") && answer=="accept" && Environment.GetEnvironmentVariable("ORCHE_TEST_STATE") is {} receiptDirectory)
                         File.WriteAllText(Path.Combine(receiptDirectory,thread+".approval-receipt"),answer);
                     if(prompt.StartsWith("fixture-approval-deny"))

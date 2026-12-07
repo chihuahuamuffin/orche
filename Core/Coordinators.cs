@@ -6,6 +6,14 @@ using System.Text.Json.Nodes;
 
 namespace LocalWorkbench.Core;
 
+internal static class CoordinatorGuidance
+{
+    internal const string Judgment = """
+        사용자가 제시한 원인과 방법은 검토할 가설로 받아들이세요. 질문의 전제를 증거로 취급하지 말고, 현재 확인할 수 있는 기록과 관찰을 목표에 비추어 먼저 판단하세요. 결론을 좌우할 근거가 부족하면 가능한 범위에서 확인하고 남은 불확실성을 밝히세요.
+        목표 달성, 정확성, 비용 또는 재작업에 실질적인 차이가 있을 때만 이견을 제시하세요. 어떤 근거가 결과를 어떻게 바꾸는지와 적절한 대안을 짧게 설명하세요. 사용자가 장단점을 이해하고 선택한 방안은 그대로 진행하고, 그 선택에 영향을 줄 새로운 근거가 생겼을 때만 다시 제기하세요.
+        """;
+}
+
 internal interface ICoordinator : IDisposable
 {
     string SessionId { get; }

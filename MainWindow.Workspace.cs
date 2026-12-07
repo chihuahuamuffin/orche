@@ -101,12 +101,36 @@ public sealed partial class MainWindow
             boardCard.Children.Add(SmallButton(chat.Title+" · 세션 보기",()=>OpenPmDetail(chat)));
             boardCard.Children.Add(ApprovalCard(request,response));
             var note=Text("",12);boardCard.Children.Add(note);
-            pending=new(chat,request,card,boardCard,note,response,Guid.NewGuid().ToString("N"));pendingPermissions.Add(pending);
+            pending=new(chat,request,card,boardCard,note,response,request.Id);pendingPermissions.Add(pending);
             ObservePm(chat,"승인 대기",request.Kind+" · "+request.Details,pending.Key);DrawApprovals();DrawList();
         }))return new(false);
         try{return await response.Task;}
-        finally{DispatcherQueue.TryEnqueue(()=>{if(pending!=null){pendingPermissions.Remove(pending);if(!closing)ClearPmApproval(chat,pending.Key);}if(!closing){DrawApprovals();DrawList();}});}
+        finally{DispatcherQueue.TryEnqueue(()=>{
+            if(pending!=null)
+            {
+                pendingPermissions.Remove(pending);
+
+            }
+            if(!closing){DrawApprovals();DrawList();}
+        });}
     }
+    private void ReportPermissionDecision(Conversation chat,WorkerPermission request,PermissionAnswer? answer,ModelChoice leader)
+    {
+        DispatcherQueue.TryEnqueue(()=>{
+            if(closing)return;
+            var pm=GetOrCreateManager(chat.Project);
+            var model=answer?.FromLeader==true?leader:answer?.DecisionModel;
+            var role=answer?.FromLeader==true?"세션 리더":answer?.FromProjectManager==true?"프로젝트 PM":null;
+            var kind=answer==null?"승인 요청 취소":answer.FromLeader?"대안으로 진행":
+                answer.FromProjectManager?(answer.Approved?"PM 승인":"PM 대안 전달"):(answer.Approved?"승인":"거절");
+            string detail=answer==null?"결정 전에 승인 대기가 종료되었습니다.":
+                answer.Feedback??(answer.Approved?"사용자가 요청을 승인했습니다.":"사용자가 요청을 거절했습니다.");
+            if(!string.IsNullOrWhiteSpace(answer?.Reason) && answer.Reason!=detail)detail=answer.Reason+"\n"+detail;
+            ReportChild(pm,chat,request.Id,kind,detail,model:model,role:role,request:request);
+            ClearPmApproval(chat,request.Id);
+        });
+    }
+
     private static FrameworkElement ApprovalCard(WorkerPermission request,TaskCompletionSource<PermissionAnswer> response)
     {
         var box=new StackPanel{Spacing=4};

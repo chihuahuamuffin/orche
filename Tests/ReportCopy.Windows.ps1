@@ -1,5 +1,5 @@
 # Run under PowerShell -STA with a published app and the local test provider.
-param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld)
+param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld,[switch]$LayoutOnly)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 # OLE clipboard proxies may lose their contents as soon as the app takes ownership.
@@ -59,6 +59,22 @@ $doc=@{Id='copy';Title='블록 복사';Status='완료';Project=$project;Messages
     @{Author='나';Kind='요청';Text='보고'}
     @{Author='Neon';Kind='최종 보고';Text=$folded}
 )}
+if($LayoutOnly){
+    $longCell='줄이 바뀌어도 같은 셀에서 계속 읽을 수 있습니다. '*9
+    $longItem='여러 줄에 걸쳐 읽는 번호 목록입니다. '*10
+    $doc.Messages=@(@{Author='나';Kind='요청';Text='보고'},@{Author='Neon';Kind='최종 보고';Text=@"
+| 파일 | 변경량 | 결과 |
+| --- | ---: | --- |
+| Alpha.cs | +14 | $longCell |
+| Beta.cs | +2 | 통과 |
+
+---
+
+7. $longItem
+8. 다음 항목
+   - 내부 항목
+"@})
+}
 $doc | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'sample.json') -Encoding utf8
 @'
 import sqlite3,json,sys
@@ -100,6 +116,19 @@ try{
     $window=$type::FromHandle($instance.MainWindowHandle)
     WaitFor { FindName $window '응답 전문 복사' } 'whole response copy'
     $main=@(FindId $window 'Transcript')[0]
+    if($LayoutOnly){
+        function Bounds($name){(FindName $main $name).Current.BoundingRectangle}
+        WaitFor {(Bounds '내부 항목').Width -gt 0} 'structured report'
+        $file=Bounds '파일';$amount=Bounds '변경량';$summary=Bounds '결과'
+        $a=Bounds 'Alpha.cs';$b=Bounds 'Beta.cs';$cell=Bounds ($longCell.Trim())
+        if($file.Left -ge $amount.Left -or $amount.Left -ge $summary.Left -or [Math]::Abs($a.Left-$b.Left) -gt 1 -or $cell.Height -le $a.Height -or $b.Top -lt $cell.Bottom){throw 'Table columns or wrapped row geometry incorrect'}
+        $marker=Bounds '7.';$item=Bounds ($longItem.Trim());$next=Bounds '다음 항목';$nested=Bounds '내부 항목'
+        if($marker.Width -le 0 -or $marker.Right -gt $item.Left -or $item.Height -le $next.Height -or [Math]::Abs($next.Left-$item.Left) -gt 1 -or $nested.Left -le $next.Left){throw "List bounds: marker=$marker item=$item next=$next nested=$nested"}
+        $rule=Bounds '구분선'
+        if($rule.Width -lt 50 -or $rule.Height -lt 1 -or $rule.Height -gt 3){throw 'Missing horizontal rule'}
+        Write-Output 'PASS native table cell wrapping, aligned columns, horizontal rule, ordered hanging indent and nested list'
+        return
+    }
     if($CheckOld){
         if(@(FindId $main 'CopyReportBlock').Count){throw 'old app already has block copy'}
         Write-Output 'REPRO old app has whole-response copy and no block copy'

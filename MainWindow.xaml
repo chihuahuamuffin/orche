@@ -122,9 +122,16 @@
                     ScrollViewer.VerticalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListView.Resources>
               <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+              <MenuFlyout x:Key="SessionMenu" Opening="TitleMenuOpening">
+                <MenuFlyoutItem Text="제목 변경…" Click="RenameFromMenu"/>
+                <MenuFlyoutItem Click="TogglePinned"/>
+                <MenuFlyoutItem Click="ToggleArchived"/>
+                <MenuFlyoutItem Text="읽음으로 처리" Click="MarkSessionRead"/>
+              </MenuFlyout>
             </ListView.Resources>
             <ListView.ItemContainerStyle>
               <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="ContextFlyout" Value="{StaticResource SessionMenu}"/>
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                 <Setter Property="Padding" Value="0"/>
                 <Setter Property="Margin" Value="0,2"/>
@@ -156,10 +163,7 @@
               </GroupStyle.HeaderTemplate>
             </GroupStyle></ListView.GroupStyle>
             <ListView.ItemTemplate><DataTemplate>
-              <Grid Background="Transparent" Padding="8,6,10,6" MinHeight="52" ColumnSpacing="10" ToolTipService.ToolTip="{Binding Title}" AutomationProperties.Name="{Binding AccessibleName}">
-                <Grid.ContextFlyout>
-                  <MenuFlyout Opening="TitleMenuOpening"><MenuFlyoutItem Text="제목 변경…" Click="RenameFromMenu"/><MenuFlyoutItem Click="TogglePinned"/><MenuFlyoutItem Click="ToggleArchived"/></MenuFlyout>
-                </Grid.ContextFlyout>
+              <Grid Background="Transparent" Padding="8,6,10,6" MinHeight="52" ColumnSpacing="10" RightTapped="OpenSessionMenu" ToolTipService.ToolTip="{Binding Title}" AutomationProperties.Name="{Binding AccessibleName}">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Border x:Name="ThreadAccent" Height="26" Width="3" VerticalAlignment="Center" CornerRadius="1.5" Background="{ThemeResource StudioAccent}" Visibility="{Binding Indicator}"/>
                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -273,20 +277,6 @@
         <Grid Grid.Row="1" x:Name="ChatBody"><ScrollViewer x:Name="ChatScroll" Margin="8,0,0,0" IsTabStop="True" AutomationProperties.Name="대화 본문" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
           <StackPanel>
             <StackPanel x:Name="Transcript" Spacing="22" Padding="0,12,5,12" MaxWidth="760" AutomationProperties.Name="중앙 대화"/>
-            <Grid x:Name="LivePreviewPanel" MaxWidth="760" Padding="3,2,9,12" Visibility="Collapsed">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-              <ContentPresenter x:Name="LiveSpeakerLogo" Width="19" Height="19" VerticalAlignment="Top" Margin="0,0,8,0" AutomationProperties.AccessibilityView="Raw"/>
-              <StackPanel Grid.Column="1" Spacing="4">
-              <TextBlock x:Name="LivePreviewHeader" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-              <Border x:Name="LiveThoughtBox" Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}"
-                      BorderThickness="1" CornerRadius="10" Padding="12,10,4,10" Visibility="Collapsed">
-                <ScrollViewer x:Name="LiveThoughtScroll" MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                  <TextBlock x:Name="LiveThoughtText" Margin="0,0,20,0" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                </ScrollViewer>
-              </Border>
-              <TextBlock x:Name="LivePreviewText" Visibility="Collapsed" FontSize="14" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-              </StackPanel>
-            </Grid>
           </StackPanel>
         </ScrollViewer>
         <ListView x:Name="MessageIndex"  Margin="-18,4,0,4" Width="28" PointerMoved="IndexMoved" PointerExited="IndexExited" PointerCaptureLost="IndexExited" Loaded="IndexLoaded" MinWidth="0" MinHeight="0" HorizontalAlignment="Left" VerticalAlignment="Center"
@@ -314,10 +304,9 @@
         <Button x:Name="LatestMessageButton"  HorizontalAlignment="Center" VerticalAlignment="Bottom"
                 Margin="0,0,0,8" Padding="12,5" CornerRadius="16" Visibility="Collapsed"
                 Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}"
-                AutomationProperties.Name="최신 메시지로 이동" AutomationProperties.AcceleratorKey="Ctrl+End" ToolTipService.ToolTip="최신 메시지로 이동 · 대화 본문에서 Ctrl+End" Click="GoToLatestMessage">
+                AutomationProperties.Name="최신 메시지로 이동" AutomationProperties.AcceleratorKey="Ctrl+End" Click="GoToUnreadOrLatest">
           <StackPanel Orientation="Horizontal" Spacing="6">
-            <FontIcon Glyph="&#xE72A;" FontSize="13" VerticalAlignment="Center"/>
-            <TextBlock Text="최신으로" FontSize="13"/>
+            <TextBlock x:Name="LatestLabel" Text="최신으로" FontSize="13"/>
           </StackPanel>
         </Button>
         <Border x:Name="MessageIndexPreviewCard"  Visibility="Collapsed" IsHitTestVisible="False"
@@ -338,17 +327,29 @@
               <ContentPresenter x:Name="LiveLogo" Content="모델" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
             </Grid>
             <StackPanel Grid.Column="1"><TextBlock x:Name="LiveStage" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/><Button x:Name="JumpToWorker" Style="{StaticResource QuietButton}" Content="위임 위치로" Click="GoToWorker" FontSize="12" Padding="4,1" HorizontalAlignment="Left"/></StackPanel>
-            <TextBlock x:Name="LiveTime" Grid.Column="2" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            <TextBlock x:Name="LiveDetail" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
-            <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource QuietButton}" FontSize="12" Padding="5,2" Content="최근 활동">
-              <Button.Flyout><Flyout x:Name="ActivityFlyout">
-                <ScrollViewer MaxWidth="360" MaxHeight="260" HorizontalScrollBarVisibility="Disabled">
-                  <ItemsControl x:Name="ActivityItems" AutomationProperties.Name="현재 단계의 최근 활동">
-                    <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" MaxWidth="336" TextWrapping="Wrap" Margin="0,4"/></DataTemplate></ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </ScrollViewer>
-              </Flyout></Button.Flyout>
-            </Button>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+              <TextBlock x:Name="LiveTime" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              <Button x:Name="ProgressDetailsButton" Style="{StaticResource QuietButton}" Padding="6,4" AutomationProperties.Name="진행 기록 펼치기" ToolTipService.ToolTip="진행 기록 펼치기">
+                <FontIcon Glyph="&#xE70D;" FontSize="12"/>
+                <Button.Flyout><Flyout x:Name="ActivityFlyout">
+                  <ScrollViewer MaxWidth="440" MaxHeight="280" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Spacing="6" Padding="0,0,12,0">
+                      <TextBlock x:Name="DraftHeading" Text="작성 중인 답변" FontWeight="SemiBold"/>
+                      <TextBlock x:Name="FullPreview" MaxWidth="400" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                      <TextBlock x:Name="NotesHeading" Text="진행 설명" FontWeight="SemiBold"/>
+                      <ItemsControl x:Name="ProgressItems">
+                        <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding Display}" MaxWidth="400" TextWrapping="Wrap" Margin="0,3" IsTextSelectionEnabled="True"/></DataTemplate></ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <TextBlock Text="최근 활동" FontWeight="SemiBold"/>
+                      <ItemsControl x:Name="ActivityItems" AutomationProperties.Name="최근 활동">
+                        <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" MaxWidth="400" TextWrapping="Wrap" Margin="0,3"/></DataTemplate></ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </ScrollViewer>
+                </Flyout></Button.Flyout>
+              </Button>
+            </StackPanel>
+            <TextBlock x:Name="LiveDetail" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
           </Grid>
         <TextBlock x:Name="ComposerProject" Margin="4,0" HorizontalAlignment="Left" FontSize="12"
                    TextTrimming="CharacterEllipsis" Visibility="Collapsed">
@@ -359,7 +360,7 @@
           <StackPanel Spacing="4">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="DraftAttachments" Orientation="Horizontal" Spacing="5"/></ScrollViewer>
             <ListBox x:Name="FileMentions" MaxHeight="160" Visibility="Collapsed" AutomationProperties.Name="프로젝트 파일 참조" Tapped="PickMention"/>
-            <TextBox x:Name="Composer" Background="Transparent" BorderThickness="0" Padding="4,8" PlaceholderText="작업을 요청하거나 결과에 이어서 질문하세요" AutomationProperties.Name="작업 요청" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="58" MaxHeight="150" TextChanged="EditDraft">
+            <TextBox x:Name="Composer" PlaceholderForeground="{ThemeResource TextFillColorTertiaryBrush}" Background="Transparent" BorderThickness="0" Padding="4,8" PlaceholderText="작업을 요청하거나 결과에 이어서 질문하세요" AutomationProperties.Name="작업 요청" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="58" MaxHeight="150" TextChanged="EditDraft">
               <TextBox.Resources>
                 <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
                 <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>

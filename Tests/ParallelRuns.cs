@@ -112,6 +112,10 @@ internal static class ParallelRuns
             {
                 string incoming=(string)req["params"]!["prompt"]![0]!["text"]!;
                 object decision;
+                if(Scenario=="pm-board" && (incoming.Contains("새 사용자 요청:") || incoming.StartsWith("ORCHE_PM_CHECK") ||
+                    incoming.StartsWith("ORCHE_ACTIVE_TURNS") || incoming.StartsWith("ORCHE_WORKER_PERMISSION")))
+                    Require(incoming.Contains("질문의 전제를 증거로 취급하지 말고") && incoming.Contains("새로운 근거가 생겼을 때만"),
+                        "coordinator request is missing the shared judgment guidance");
                 if(Scenario=="efforts")Require(level=="medium","coordinator prompt did not use the selected effort");
                 if(incoming.StartsWith("ORCHE_PM_CHECK"))
                 {
@@ -127,6 +131,7 @@ internal static class ParallelRuns
                             return rule!=null?new(item.Key,"approve","현재 프로젝트에서 같은 git status 명령의 상태 조회만 요청했습니다.",rule)
                                 :new(item.Key,"ask","등록된 승인 범위와 다른 명령입니다.");
                         }
+                        if(Environment.GetEnvironmentVariable("ORCHE_TEST_PM_ASK")=="1" && (string?)item.Value?["Kind"]=="승인 대기")return new(item.Key,"ask","사용자 승인을 기다립니다.");
                         return (string?)item.Value?["Kind"]=="승인 대기"?new(item.Key,"redirect","USE_LOCAL_OUTPUT")
                             :new(item.Key,"retry","복구 경로로 재시도");
                     }
@@ -134,7 +139,14 @@ internal static class ParallelRuns
                         duties=duties.Select(d=>new{id=(string)d!["Id"]!,result="확인 조건 평가",task=(string?)data["reason"]=="사용자 요청"?"5000개 항목 이동 측정":null})};
                 }
                 else if(Scenario=="pm-board" && incoming.StartsWith("ORCHE_WORKER_PERMISSION"))
-                    decision=new{action="ask_user",report="승인 필요"};
+                    {
+                    if(Environment.GetEnvironmentVariable("ORCHE_LEADER_REDIRECT_TEST")=="1")
+                    {
+                        await Task.Delay(9400);
+                        decision=new{action="redirect",report="저장소 기록으로 확인할 수 있습니다.",message="USE_LOCAL_OUTPUT",strategy="read_only"};
+                    }
+                    else decision=new{action="ask_user",report="승인 필요"};
+                }
                 else if(Scenario=="pm-board" && incoming.Contains("USE_LOCAL_OUTPUT"))
                     decision=new{action="finish",report="승인 없이 대안 전달 확인"};
                 else if(Scenario=="pm-board" && incoming.Contains("워커 보고 도착") && incoming.Contains("accept"))

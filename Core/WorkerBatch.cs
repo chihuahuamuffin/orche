@@ -53,6 +53,7 @@ internal sealed record PermissionReview(WorkerPermission Request,CancellationTok
     internal TaskCompletionSource<string?> Alternative {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal string? PmFeedback {get;set;}
     internal volatile bool Handled;
+    internal string? Reason {get;set;}
     internal string Strategy {get;set;}="other";
     internal async Task<PermissionAnswer> Resolve(Func<WorkerPermission,CancellationToken,Task<PermissionAnswer>> user)
     {
@@ -64,7 +65,7 @@ internal sealed record PermissionReview(WorkerPermission Request,CancellationTok
         {
             dialog.Cancel();
             string? early=Alternative.Task.Result;
-            return early!=null?new(false,early):await user(Request,Token);
+            return early!=null?new(false,early,FromLeader:true,Reason:Reason):await user(Request,Token);
         }
         var manual=user(Request,dialog.Token);
         try
@@ -73,7 +74,7 @@ internal sealed record PermissionReview(WorkerPermission Request,CancellationTok
             Token.ThrowIfCancellationRequested();
             if(manual.IsCompleted)return await manual;
             string? alternative=await Alternative.Task;
-            return alternative==null?await manual:new(false,alternative);
+            return alternative==null?await manual:new(false,alternative,FromLeader:true,Reason:Reason);
         }
         finally{dialog.Cancel();}
     }
@@ -139,11 +140,14 @@ internal static class WorkerBatch
                 {
                     var review=new PermissionReview(request,token);
                     Send(new(index,Permission:review));
-                    var answer=await review.Resolve(control.AskPermission!);
+                    PermissionAnswer? resolved=null;
+                    try{resolved=await review.Resolve(control.AskPermission!);}
+                    finally{control.PermissionResolved?.Invoke(request,resolved);}
+                    var answer=resolved;
                     if(answer.FromProjectManager)review.PmFeedback=answer.Feedback;
                     review.Handled=true;
                     Send(new(index,Permission:review,Resolution:answer.FromProjectManager?(answer.Approved?"PM 자동 승인":"PM 대안 전달"):answer.Approved?"사용자 승인":
-                        review.Alternative.Task.IsCompletedSuccessfully && answer.Feedback!=null && answer.Feedback==review.Alternative.Task.Result?"대안 선택":"사용자 거절"));
+                        answer.FromLeader?"대안 선택":"사용자 거절"));
                     return answer;
                 }
                 await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)),

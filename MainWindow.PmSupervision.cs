@@ -41,8 +41,13 @@ public sealed partial class MainWindow
     }
     private void ObservePm(Conversation child,string kind,string detail,string? permissionKey=null)
     {
-        if(child.Board!=null || ManagerOf(child) is not {} pm || (!pm.Board!.Watch.Events && !(permissionKey!=null && pm.Board.Watch.ApprovalRules.Any(r=>r.Enabled))))return;
-        var watch=pm.Board.Watch;
+        if(child.Board!=null)return;
+        var pm=GetOrCreateManager(child.Project);
+        var watch=pm.Board!.Watch;
+        bool supervise=watch.Events || permissionKey!=null && watch.ApprovalRules.Any(r=>r.Enabled);
+        if(permissionKey!=null && pendingPermissions.FirstOrDefault(p=>p.Key==permissionKey) is {} pending)
+            ReportChild(pm,child,permissionKey,"승인 대기",pending.Request.Kind,!supervise || watch.SuspendedModel==pm.Coordinator.Id,true,request:pending.Request);
+        if(!supervise)return;
         var key=permissionKey??child.Id;
         watch.Incidents[key]=new(child.Id,kind,ClipPm(detail,1600),SessionVersion(child));
         store.Save(pm);DrawPmBoard();
@@ -56,8 +61,7 @@ public sealed partial class MainWindow
     {
         if(ManagerOf(chat) is {} pm && pm.Board!.Watch.Incidents.Remove(key)){store.Save(pm);DrawPmBoard();}
     }
-    private bool PmHandling(Conversation chat)=>chat.Board==null && ManagerOf(chat) is {} pm && pm.Board!.Watch is {Events:true} w && w.SuspendedModel!=pm.Coordinator.Id &&
-        (chat.AutomaticRecoveryUsed && chat.Status=="완료" || w.Incidents.TryGetValue(chat.Id,out var item) && item.Kind!="완료" && item.Version==SessionVersion(chat));
+
 
     private void TickPm()
     {
@@ -92,12 +96,12 @@ public sealed partial class MainWindow
                 int approvals=pendingPermissions.Count(p=>p.Chat==child && !p.Answer.Task.IsCompleted);
                 if(approvals>0)text+=$"\n승인 대기 {approvals}건";
             }
-            pm.Messages.Add(new("실행기","일회성 진척 보고",text){PmSessionIds=session?.Chat==null?null:[report.SessionId]});
+            pm.Messages.Add(new("실행기","일회성 진척 보고",text){PmUnread=true,PmSessionIds=session?.Chat==null?null:[report.SessionId]});
             reports.Remove(report);
         }
-        if(!IsForeground || current!=pm)pm.UnreadResultTag=NewResultTag();
+        pm.UnreadResultTag??=NewResultTag();
         store.Save(pm);
-        if(!IsForeground)BackgroundResult?.Invoke(pm);
+        PmBadgeChanged?.Invoke();
         DrawList();if(current==pm)DrawCurrent();
     }
 
@@ -123,6 +127,9 @@ public sealed partial class MainWindow
             DrawPmBoard();
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(progressLifetime.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            var inspectionState=JsonSerializer.Serialize(ProjectSessions(pm).Where(s=>s.Chat!=pm)
+                .OrderBy(s=>s.Id,StringComparer.Ordinal).Select(s=>new {s.Id,s.Status,run=s.Chat?.PmRunKey}));
+            bool stateChanged=w.LastInspectionState!=null && w.LastInspectionState!=inspectionState;
             var snapshot=JsonSerializer.Serialize(new{
                 reason=manual?"사용자 요청":periodic?"정기 점검":"세션 이벤트",
                 previous=w.Report, previousCheck=w.Last, changes=updates, project,
@@ -139,6 +146,7 @@ public sealed partial class MainWindow
             var decisions=(result.Incidents??[]).Where(x=>x!=null && !string.IsNullOrWhiteSpace(x.Key)).DistinctBy(x=>x.Key).ToDictionary(x=>x.Key);
             bool ask=false;
             bool currentEvent=false;
+            bool addedDutyTask=false;
             var declinedRetries=new List<string>();
             var permissionReceipts=new List<string>();
             foreach(var (key,incident) in incidents)
@@ -171,7 +179,7 @@ public sealed partial class MainWindow
                         incident.Decision="대안을 전달한 뒤 같은 범위의 권한 요청이 다시 들어왔습니다. 사용자 결정을 기다립니다.";
                         incident.Attention=true;ask=true;
                     }
-                    else if(permission.Answer.TrySetResult(new(false,reason,FromProjectManager:true)))
+                    else if(permission.Answer.TrySetResult(new(false,reason,FromProjectManager:true,DecisionModel:model)))
                     {
                         redirected.Add(fingerprint);
                         incident.Decision="원래 요청 거절 · 워커에 대안 전달 · "+reason;
@@ -182,7 +190,7 @@ public sealed partial class MainWindow
                 {
                     var rule=w.ApprovalRules.FirstOrDefault(r=>r.Id==decision?.RuleId && r.Applies(project,permission.Request));
                     if(action=="approve" && rule!=null && review.rules.Any(r=>r.Id==rule.Id) && !string.IsNullOrWhiteSpace(reason) &&
-                        !permission.Answer.Task.IsCompleted && permission.Answer.TrySetResult(new(true,reason,FromProjectManager:true)))
+                        !permission.Answer.Task.IsCompleted && permission.Answer.TrySetResult(new(true,reason,FromProjectManager:true,DecisionModel:model)))
                     {
                         var req=permission.Request;
                         w.ApprovalHistory.Add(new(DateTimeOffset.Now,chat.Title,req.Kind,req.Directory,req.Scope,req.Details,rule.Instruction,reason));
@@ -202,7 +210,7 @@ public sealed partial class MainWindow
                 }
                 else if(action=="retry" && !string.IsNullOrWhiteSpace(reason) && TryPmRecovery(pm,chat,reason))
                     incident.Decision="복구 지시 · "+reason;
-                else if(action!="note")
+                else if(action!="note" || incident.Kind is ("중지됨" or "중단됨" or "실패" or "미해결"))
                 {
                     if(action=="retry")
                     {
@@ -212,6 +220,9 @@ public sealed partial class MainWindow
                     incident.Attention=true;
                     if(!w.Incidents.Values.Any(other=>other!=incident && other.Attention && other.Kind==incident.Kind && other.Detail==incident.Detail))ask=true;
                 }
+                if(incident.Kind!="완료" && (permission==null || !permission.Answer.Task.IsCompleted))
+                    ReportChild(pm,chat,permission!=null?key:RunReportKey(chat),incident.Attention?"확인 필요":"PM 처리",
+                        incident.Kind+" · "+incident.Decision,incident.Attention,permission!=null,model:!string.IsNullOrWhiteSpace(reason) && incident.Decision.Contains(reason,StringComparison.Ordinal)?model:null,role:"프로젝트 PM");
                 if(permission!=null)permissionReceipts.Add(chat.Title+" · "+incident.Decision);
                 AddPmDigest(w,chat.Title+" · "+incident.Kind+" · "+incident.Decision);
             }
@@ -228,6 +239,7 @@ public sealed partial class MainWindow
                 {
                     board.Add(duty.Title,a.Task,[],pm);
                     board.Tasks[^1].DutyId=duty.Id;
+                    addedDutyTask=true;
                 }
             }
             w.SuspendedModel=null;w.Last=DateTimeOffset.Now;
@@ -237,7 +249,8 @@ public sealed partial class MainWindow
                 .Concat(incidents.Values.Select(i=>i.ChatId))).Select(c=>c.Id).ToArray();
             if(periodic || manual)foreach(var update in updates)w.Updates.Remove(update);
             if(periodic)w.Schedule(DateTimeOffset.Now);
-            if(manual || periodic || ask)RecordPmReport(pm,w.Report,ask,w.ReportSessionIds);
+            if(manual || periodic)w.LastInspectionState=inspectionState;
+            if(manual || periodic && (stateChanged || addedDutyTask || currentEvent || updates.Length>0))RecordPmReport(pm,w.Report,ask && !currentEvent,w.ReportSessionIds);
             store.Save(pm);Pump(pm);
         }
         catch(Exception ex) when(!closing && !exitRequested)
@@ -248,9 +261,13 @@ public sealed partial class MainWindow
             if(periodic)w.Schedule(DateTimeOffset.Now);
             foreach(var (key,incident) in incidents)
                 if(w.Incidents.TryGetValue(key,out var live) && ReferenceEquals(live,incident))
-                {live.Decision=w.Report;live.Attention=true;}
+                {
+                    live.Decision=w.Report;live.Attention=true;
+                    if(chats.FirstOrDefault(c=>c.Id==live.ChatId) is {} child)
+                        ReportChild(pm,child,live.Kind=="승인 대기"?key:RunReportKey(child),"확인 필요",live.Kind+" · "+w.Report,true,live.Kind=="승인 대기");
+                }
             w.ReportSessionIds=incidents.Values.Select(i=>i.ChatId).Distinct().ToArray();
-            RecordPmReport(pm,w.Report,true,w.ReportSessionIds);store.Save(pm);
+            if(incidents.Count==0)RecordPmReport(pm,w.Report,true,w.ReportSessionIds,system:true);store.Save(pm);
         }
         catch(Exception) when(closing || exitRequested){}
         finally{pmChecks.Remove(pm.Id);if(!closing && !exitRequested){DrawList();if(current==pm)DrawCurrent();}}
@@ -258,24 +275,21 @@ public sealed partial class MainWindow
 
     private bool TryPmRecovery(Conversation pm,Conversation child,string instruction)
     {
-        if(child.Status is not ("실패" or "미해결") || child.AutomaticRecoveryUsed || runs.ContainsKey(child) ||
+        if(child.Status is not ("실패" or "미해결" or "중지됨" or "중단됨") || child.AutomaticRecoveryUsed || runs.ContainsKey(child) ||
             importingFiles.Contains(child) || child.Messages.LastOrDefault()?.Kind=="크레딧 소진")return false;
         var task=pm.Board!.Tasks.FirstOrDefault(t=>t.Id==child.Id);
-        if(task!=null && task.State!=PmState.NeedsAttention)return false;
+        if(task!=null && task.State is not (PmState.NeedsAttention or PmState.Paused))return false;
         child.AutomaticRecoveryUsed=true;store.Save(child);
         if(task!=null){task.RecoveryVersion=SessionVersion(child);task.RecoveryInstruction=instruction;pm.Board.Resume(task);store.Save(pm);}
         else _=Send(scheduled:child,namedResume:true,recoveryInstruction:instruction);
         return true;
     }
 
-    private void RecordPmReport(Conversation pm,string text,bool attention,string[]? sessions=null)
+    private void RecordPmReport(Conversation pm,string text,bool attention,string[]? sessions=null,bool system=false)
     {
-        pm.Messages.Add(new(pm.Coordinator.Name,attention?"PM 확인 필요":"PM 점검 보고",text){Model=pm.Coordinator,PmSessionIds=sessions});
-        if(!IsForeground || current!=pm)
-        {
-            pm.UnreadResultTag=NewResultTag();
-            if(attention && !IsForeground)BackgroundResult?.Invoke(pm);
-        }
+        pm.Messages.Add(new(system?"실행기":pm.Coordinator.Name,attention?"PM 확인 필요":"PM 점검 보고",text){Model=system?null:pm.Coordinator,PmActorRole=system?null:"프로젝트 PM",PmSessionIds=sessions,PmUnread=true});
+        pm.UnreadResultTag??=NewResultTag();PmBadgeChanged?.Invoke();
+        if(attention && !IsForeground)BackgroundResult?.Invoke(pm);
     }
 
     private bool DrawPmSupervision(Conversation pm)

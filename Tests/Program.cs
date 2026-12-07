@@ -28,6 +28,36 @@ if(args.FirstOrDefault() is "acp" or "exec")
     return;
 }
 
+if(args is ["--unread-nav-fixture",var navState,var navProject])
+{
+    using var db=new ConversationStore(navState);
+    var pm=new Conversation{Project=navProject,Title="프로젝트 PM",Board=new(),UnreadResultTag="unread"};
+    pm.Board.Watch.Events=false;pm.Board.Watch.ChecksPerDay=0;
+    pm.Board.Watch.Reports.Add(new("scheduled-test","스크롤 유지 확인",pm.Id,DateTimeOffset.Now.AddSeconds(9)));
+    var start=DateTimeOffset.Now.AddHours(-2);
+    for(int i=0;i<80;i++)
+        pm.Messages.Add(new("실행기","작업 완료","진척 보고 "+i){
+            Time=start.AddMinutes(i),PmEventKey="test-report-"+i,PmUnread=i is 20 or 60,
+            ReportUpdatedAt=i==60?DateTimeOffset.Now:null});
+    db.Save(pm);return;
+}
+if(args is ["--check-mark-read",var readState])
+{
+    using var db=new ConversationStore(readState);
+    var pm=db.Load().Single(c=>c.Board!=null);
+    if(pm.UnreadResultTag!=null || pm.Messages.Any(m=>m.PmUnread))throw new Exception("Expected all reports read");
+    return;
+}
+if(args is ["--pm-interrupted-fixture",var interruptedState,var path])
+{
+    using var db=new ConversationStore(interruptedState);
+    var chat=new Conversation{Project=path,Title="중단 복구 테스트",Status="구현 중",PmRunKey="interrupted-test-run"};
+    chat.Messages.Add(new("나","요청","조사를 이어가세요."));
+    var pm=new Conversation{Project=path,Title="프로젝트 PM",Board=new()};
+    pm.Board.Tasks.Add(new(){Id=chat.Id,Title=chat.Title,State=PmState.Running});
+    pm.Board.Watch.ChecksPerDay=0;pm.Board.Watch.Events=true;
+    db.Save(chat);db.Save(pm);return;
+}
 if(args is ["--pm-links-fixture",var linkState,var project])
 {
     using var db=new ConversationStore(linkState);
@@ -47,6 +77,25 @@ if(args is ["--pm-links-fixture",var linkState,var project])
     pm.Messages.Add(new("Gemini","PM 확인 필요",watch.Report));
     watch.Report="머지 범위 결정이 필요합니다.";watch.ReportSessionIds=[merge.Id];
     db.Save(investigation);db.Save(merge);db.Save(pm);return;
+}
+if(args is ["--pm-event-state",var eventState,var expectedKind,var expectedRead])
+{
+    using var db=new ConversationStore(eventState);
+    var reports=db.Load().Single(c=>c.Board!=null).Messages.Where(m=>m.PmEventKey!=null).ToList();
+
+    var report=reports.Single(m=>m.Kind==expectedKind);
+    if(reports.Select(m=>m.PmEventKey).Distinct().Count()!=reports.Count ||
+        report.PmUnread!=(expectedRead=="unread"))throw new InvalidOperationException("PM report identity or unread state differs");
+    Console.WriteLine(report.PmEventKey);
+    return;
+}
+if(args is ["--pm-fill-queue-fixture",var queueState])
+{
+    using var db=new ConversationStore(queueState);
+    var pm=db.Load().Single(c=>c.Board!=null);
+    foreach(var title in new[]{"first","second"})pm.Board!.Add(title,title,[],pm);
+    db.Save(pm);
+    return;
 }
 if(args is ["--pm-overdue-fixture",var state])
 {

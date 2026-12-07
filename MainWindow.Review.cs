@@ -134,6 +134,7 @@ public sealed partial class MainWindow
     }
     private void DrawCurrent()
     {
+        PreserveReadingPosition();
         UpdateProjectHeading();
         UpdateModelButton(ComposeTools.ActualWidth);
         bool empty=current==null || current.Messages.Count==0;
@@ -147,7 +148,7 @@ public sealed partial class MainWindow
         thumbnailRequests?.Cancel();
         thumbnailRequests?.Dispose();
         thumbnailRequests=null;
-        messageAnchors.Clear();Transcript.Children.Clear();DraftAttachments.Children.Clear();
+        messageAnchors.Clear();lineViews.Clear();Transcript.Children.Clear();DraftAttachments.Children.Clear();
         if(current!=null)
         {
             DrawTranscript(current.Messages);
@@ -160,6 +161,7 @@ public sealed partial class MainWindow
     {
         UpdateLiveActivity();
         double offset=ChatScroll.VerticalOffset;
+        if(pendingScrollKey!=null)return;
         if(ChatScroll.ScrollableHeight-offset<=EndTolerance)followTranscriptEnd=true;
         else if(offset<lastTranscriptOffset)followTranscriptEnd=false;
         lastTranscriptOffset=offset;
@@ -168,8 +170,17 @@ public sealed partial class MainWindow
     }
     private void UpdateLatestButton()
     {
-        LatestMessageButton.Visibility=ToVisibility(!followTranscriptEnd && current?.Messages.Count>0 &&
-            ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance);
+        var next=NextUnreadOutsideView();
+        string label="최신으로";
+        if(next!=null)
+        {
+            bool above=lineViews.TryGetValue(next.NavigationKey,out var v) && v.ActualHeight>0 && ViewTop(v)<0;
+            label=(above?"미확인 보고":"새 보고")+" "+current!.Messages.Count(m=>m.PmUnread)+"건"+(above?" ↑":" ↓");
+        }
+        LatestLabel.Text=label;
+        AutomationProperties.SetName(LatestMessageButton,next==null?"최신 메시지로 이동":label);
+        LatestMessageButton.Visibility=ToVisibility(current!=null && (next!=null ||
+            !followTranscriptEnd && ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance));
     }
     private void QueueTranscriptScroll()
     {
@@ -178,8 +189,11 @@ public sealed partial class MainWindow
         transcriptScrollQueued=DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,()=>{
             transcriptScrollQueued=false;
             if(closing)return;
-            if(ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset<=EndTolerance)followTranscriptEnd=true;
-            else if(followTranscriptEnd)
+            if(pendingScrollKey!=null)
+            {
+                if(!ApplyReadingPosition())return;
+            }
+            else if(followTranscriptEnd && ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance)
                 ChatScroll.ChangeView(null,ChatScroll.ScrollableHeight,null,true);
             UpdateLatestButton();UpdateMessageIndex();
             ReadVisibleResult();
@@ -188,6 +202,7 @@ public sealed partial class MainWindow
     private void GoToLatestMessage(object sender,RoutedEventArgs e)
     {
         jumpTarget=null;
+        pendingScrollKey=null;
         followTranscriptEnd=true;
         if(LatestMessageButton.FocusState==FocusState.Keyboard)Composer.Focus(FocusState.Keyboard);
         QueueTranscriptScroll();
@@ -221,7 +236,27 @@ public sealed partial class MainWindow
             }
             reportLinks=null;
             if(line.IsRequest)request=line;
+            if(!followTranscriptEnd && line.PmUnread && line.ReportUpdatedAt==null && unreadBoundaryKey==null)
+                unreadBoundaryKey=line.NavigationKey;
+            if(line.NavigationKey==unreadBoundaryKey && line.ReportUpdatedAt==null)
+                Transcript.Children.Add(UnreadBoundary());
             var view=MessageView(line,request);
+            if(line.ReportUpdatedAt is {} updated && (line.PmUnread || markedUpdates.Contains(line.NavigationKey)))
+            {
+                markedUpdates.Add(line.NavigationKey);
+                var stack=new StackPanel{Spacing=4};
+                var stamp=Text("업데이트됨 · "+updated.ToLocalTime().ToString("HH:mm"),12,true);
+                stamp.Foreground=(Brush)Application.Current.Resources["StudioAccent"];
+                stack.Children.Add(stamp);stack.Children.Add(view);
+                view=new Border{Child=stack,BorderThickness=new Thickness(2,0,0,0),
+                    BorderBrush=stamp.Foreground,Padding=new Thickness(10,0,0,0)};
+            }
+            lineViews[line.NavigationKey]=view;
+            if(line.PmUnread)
+            {
+                view.Tag=line;
+                view.EffectiveViewportChanged+=(_,_)=>{if(line.PmUnread)DispatcherQueue.TryEnqueue(ReadVisibleResult);};
+            }
             Transcript.Children.Add(view);
             if(request!=null && line.Kind.StartsWith("위임") &&
                 (line.Workers ?? attempts[line.AssignedWorkerId??""].Take(1).ToArray()) is {Length:>0} jobs)
@@ -538,11 +573,37 @@ public sealed partial class MainWindow
     private FrameworkElement MessageView(ChatLine line,ChatLine? request)
     {
         if(line.Author=="나")return UserMessageView(line);
-        if(current is {Board:not null} manager && line.Kind=="작업 완료")
+        if(current is {Board:not null} manager && (line.PmEventKey!=null || line.Kind=="작업 완료"))
         {
             var completion=new StackPanel();
-            completion.Children.Add(Text("완료 · "+line.Text,13));
+            completion.Tag=line;
+            var actor=line.Model!=null?line.Model.Name+" · "+line.PmActorRole:"Orche";
+            completion.Children.Add(ProgressLabel(Text(actor,12,true),line.Model,actor));
+            if(line.PmReplyTo is {} parent && manager.Messages.FindLast(m=>m.PmEventKey==parent) is {} original)
+            {
+                var label="↳ "+original.Kind+" · "+original.Text;
+                var quote=SmallButton(label,()=>{
+                    pendingScrollKey=parent;pendingTop=56;QueueTranscriptScroll();
+                });
+                quote.MaxWidth=double.PositiveInfinity;
+                quote.HorizontalAlignment=HorizontalAlignment.Stretch;
+                quote.HorizontalContentAlignment=HorizontalAlignment.Left;
+                quote.Content=new TextBlock{Text=label,TextWrapping=TextWrapping.Wrap};
+                AutomationProperties.SetName(quote,label);
+                AutomationProperties.SetAutomationId(quote,"PmReplyQuote");
+                ToolTipService.SetToolTip(quote,"원래 보고로 이동");
+                completion.Children.Add(quote);
+            }
+            completion.Children.Add(Text((line.Kind=="작업 완료"?"완료":line.Kind)+" · "+line.Text,13));
             LinkPmReport(completion,manager,line.Text,line.PmSessionIds??[],false,line.PmSourceTitle);
+            if(line.PmOriginalRequest is {} originalRequest)
+            {
+                var content=new StackPanel{Spacing=6};
+                content.Children.Add(Text(originalRequest.Worker+" · "+originalRequest.Kind+" · "+originalRequest.Scope,13));
+                content.Children.Add(Text(originalRequest.Directory,13));
+                content.Children.Add(Text(originalRequest.Details,13));
+                completion.Children.Add(new Expander{Header="원래 승인 요청",Content=content,HorizontalAlignment=HorizontalAlignment.Stretch});
+            }
             return completion;
         }
         if(TranscriptPresentation.IsRuntimeOutcome(line))
@@ -573,7 +634,9 @@ public sealed partial class MainWindow
         bool steering=line.Kind is "진행 중 지시" or "지시 전달 보류";
         var tile=new StackPanel{Spacing=4};
         string kind=line.WorkerTitle==null || steering?TranscriptPresentation.DisplayKind(line):line.WorkerTitle+" · "+TranscriptPresentation.DisplayKind(line);
-        var caption=Text($"{line.Author}    {kind}    {line.Time:HH:mm}",12,true);
+        var authorLabel=line.Author=="실행기" && current?.Board!=null?"Orche":line.Author;
+        if(line.Model!=null && current?.Board!=null)authorLabel+=" · "+(line.PmActorRole??"프로젝트 PM");
+        var caption=Text($"{authorLabel}    {kind}    {line.Time:HH:mm}",12,true);
         caption.Opacity=.82;
         tile.Children.Add(caption);
         string publicText=steering?TranscriptPresentation.FormatSteering(line).Summary:line.Text;
@@ -591,9 +654,9 @@ public sealed partial class MainWindow
         var body=new StackPanel{Spacing=8};
         void RenderBody(bool full)
         {
-            report.Render(body,full?new(value.Length,value.Length,value.Length):fold,14,CodeBlockView,OpenReportLink);
+            var prose=report.Render(body,full?new(value.Length,value.Length,value.Length):fold,14,CodeBlockView,OpenReportLink);
             if(current is {Board:not null} pm)
-                LinkPmReport(body,pm,line.Text,line.PmSessionIds??[],line.Kind=="PM 확인 필요" || !string.IsNullOrWhiteSpace(line.Notification?.Question),line.PmSourceTitle);
+                LinkPmReport(body,pm,line.Text,line.PmSessionIds??[],line.Kind=="PM 확인 필요" || !string.IsNullOrWhiteSpace(line.Notification?.Question),line.PmSourceTitle,prose);
         }
         RenderBody(expanded.Contains(line));
         if(value.Length>0)tile.Children.Add(body);

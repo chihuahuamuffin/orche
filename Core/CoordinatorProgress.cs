@@ -30,6 +30,17 @@ public sealed class CoordinatorProgress : INotifyPropertyChanged
         }
     }
 
+    // Only translated or directly readable content belongs in the live summary.
+    [JsonIgnore] public string ReadableText
+    {
+        get
+        {
+            var tail=Original[Math.Clamp(LocalizedLength,0,Original.Length)..].Trim();
+            return tail.Length>0 && tail.Split('\n',StringSplitOptions.RemoveEmptyEntries).All(IsKorean)
+                ? Join(Korean,tail) : Korean;
+        }
+    }
+
     private static bool IsKorean(string text)
     {
         int hangul = text.Count(c => c is >= '가' and <= '힣' or >= 'ㄱ' and <= 'ㅣ');

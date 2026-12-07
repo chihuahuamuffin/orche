@@ -4,8 +4,11 @@ namespace LocalWorkbench.Core;
 
 public sealed record AdditionalInstruction(string Id, long Revision, string Text, Attachment[] Files);
 
-public sealed record WorkerPermission(string Worker,string Kind,string Directory,string Details,string Scope);
-public sealed record PermissionAnswer(bool Approved,string? Feedback=null,bool FromProjectManager=false);
+public sealed record WorkerPermission(string Worker,string Kind,string Directory,string Details,string Scope)
+{
+    public string Id {get;init;}=Guid.NewGuid().ToString("N");
+}
+public sealed record PermissionAnswer(bool Approved,string? Feedback=null,bool FromProjectManager=false,bool FromLeader=false,ModelChoice? DecisionModel=null,string? Reason=null);
 public sealed class RunControl
 {
     private readonly object gate = new();
@@ -13,6 +16,7 @@ public sealed class RunControl
     private long revision;
     private bool stopped;
     public Func<WorkerPermission,CancellationToken,Task<PermissionAnswer>>? AskPermission {get;set;}
+    public Action<WorkerPermission,PermissionAnswer?>? PermissionResolved {get;set;}
     internal event Action? InputReady;
     public long Revision { get { lock (gate) return revision; } }
     public bool Post(string text, Attachment[] files, Action<AdditionalInstruction>? received = null)

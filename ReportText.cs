@@ -1,5 +1,8 @@
 using Markdig;
 using Markdig.Helpers;
+using Markdig.Extensions.Tables;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Markdig.Parsers;
 using Markdig.Parsers.Inlines;
 using Markdig.Syntax;
@@ -18,8 +21,10 @@ internal sealed class ReportText
     [Flags]
     private enum Style { Normal=0, Strong=1, Italic=2, Code=4, Heading=8 }
     private sealed record Snippet(string Language,string Source);
-    private sealed record Part(string Text,Style Style,Snippet? Code=null,Uri? Target=null);
+    private sealed record Cell(Block Group,int Row,int Column,Cell? Parent,string? Marker=null);
+    private sealed record Part(string Text,Style Style,Snippet? Code=null,Uri? Target=null,Cell? Cell=null,bool LayoutOnly=false,bool Rule=false);
     private readonly List<Part> parts=[];
+    private readonly Dictionary<Table,int[]> tableWidths=[];
     private readonly List<(Block Block,int Start,int End)> blocks=[];
     private static readonly FontFamily Mono=new("Consolas");
     private static readonly MarkdownPipeline Pipeline=BuildPipeline();
@@ -38,7 +43,7 @@ internal sealed class ReportText
 
     private static MarkdownPipeline BuildPipeline()
     {
-        var builder=new MarkdownPipelineBuilder();
+        var builder=new MarkdownPipelineBuilder().UsePipeTables();
         builder.InlineParsers.Replace<EmphasisInlineParser>(new KoreanEmphasisParser());
         return builder.Build();
     }
@@ -59,6 +64,7 @@ internal sealed class ReportText
 
     public ReportText(string source,string? project=null)
     {
+        Cell? cell=null;
         int offset=0;
         Uri? target=null;
         Uri? Resolve(string value)
@@ -70,7 +76,7 @@ internal sealed class ReportText
         }
         void Add(string text,Style style=Style.Normal)
         {
-            if(text.Length!=0){parts.Add(new(text,style,Target:target));offset+=text.Length;}
+            if(text.Length!=0){parts.Add(new(text,style,Target:target,Cell:cell));offset+=text.Length;}
         }
         void InlineText(Inline inline,Style style)
         {
@@ -114,12 +120,42 @@ internal sealed class ReportText
                 if(block is ListBlock list)
                 {
                     int.TryParse(list.OrderedStart,out int start);
+                    var parent=cell;
                     for(int j=0;j<list.Count;j++)
                     {
-                        if(j>0)Add("\n");
-                        Add(new string(' ',depth*2)+(list.IsOrdered?$"{start+j}. ":"• "));
+                        var marker=list.IsOrdered?$"{start+j}.":"•";
+                        cell=new(list,j,1,parent,marker);
+                        string prefix=(j==0?"":"\n")+new string(' ',depth*2)+marker+" ";
+                        parts.Add(new(prefix,Style.Normal,Cell:cell,LayoutOnly:true));
+                        offset+=prefix.Length;
                         if(list[j] is ListItemBlock item)Blocks(item,"\n",depth+1);
                     }
+                    cell=parent;
+                }
+                else if(block is Table table)
+                {
+                    var parent=cell;
+                    var widths=new int[table.Max(row=>((TableRow)row).Count)];
+                    tableWidths.Add(table,widths);
+                    for(int row=0;row<table.Count;row++)
+                    {
+                        var cells=(TableRow)table[row];
+                        for(int col=0;col<cells.Count;col++)
+                        {
+                            cell=new(table,row,col,parent);
+                            parts.Add(new(col==0?"\n":"\t",Style.Normal,Cell:cell,LayoutOnly:true));
+                            offset++;
+                            int before=offset;
+                            Blocks((TableCell)cells[col],"\n",depth);
+                            widths[col]=Math.Max(widths[col],Math.Clamp(offset-before,10,46));
+                        }
+                    }
+                    cell=parent;
+                }
+                else if(block is ThematicBreakBlock)
+                {
+                    parts.Add(new("—",Style.Normal,Cell:cell,Rule:true));
+                    offset++;
                 }
                 else if(block is CodeBlock code)
                 {
@@ -128,7 +164,7 @@ internal sealed class ReportText
                     var snippet=new Snippet((code as FencedCodeBlock)?.Info??"",body+ending);
                     // Reserve a display position for an empty fenced block as well.
                     string display=body.Length==0?"\n":body;
-                    parts.Add(new(display,Style.Code,snippet));
+                    parts.Add(new(display,Style.Code,snippet,Cell:cell));
                     offset+=display.Length;
                 }
                 else if(block is LeafBlock {Inline:{} content})InlineText(content,block is HeadingBlock?Style.Heading|Style.Strong:Style.Normal);
@@ -235,9 +271,64 @@ internal sealed class ReportText
     private static readonly Regex OptionLabel=new(@"^(?:(?:선택지?|옵션|대안|option)\s*[\dA-Z가-다]+|[A-Z\d]+\s*안|첫\s*번째|두\s*번째|첫째|둘째)(?:\s|[:：.)(]|으로|은|는|$)",RegexOptions.IgnoreCase);
     private static readonly Regex EvidenceLabel=new(@"^(?:(?:확인된|확인한)\s*)?(?:원인|근거|진단|검증\s*결과|테스트\s*결과|상세\s*내용|실행\s*기록|로그|root cause|diagnostics?|evidence|test results?|logs?)\s*(?:$|[:：\n(])",RegexOptions.IgnoreCase);
 
-    public void Render(StackPanel target,Fold fold,double fontSize,Func<string,string,string,Microsoft.UI.Xaml.FrameworkElement> codeView,Action<Uri> open)
+    public List<TextBlock> Render(StackPanel target,Fold fold,double fontSize,Func<string,string,string,Microsoft.UI.Xaml.FrameworkElement> codeView,Action<Uri> open)
     {
         target.Children.Clear();
+        var textBlocks=new List<TextBlock>();
+        var groups=new Dictionary<Block,Grid>();
+        var hosts=new Dictionary<Cell,StackPanel>();
+        StackPanel Host(Cell? cell)
+        {
+            if(cell==null)return target;
+            if(hosts.TryGetValue(cell,out var existing))return existing;
+            var table=cell.Group as Table;
+            if(!groups.TryGetValue(cell.Group,out var grid))
+            {
+                grid=new Grid();
+                groups.Add(cell.Group,grid);
+                var parent=Host(cell.Parent);
+                if(table==null)
+                {
+                    parent.Children.Add(grid);
+                    grid.RowSpacing=5;grid.ColumnSpacing=7;
+                    grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+                    grid.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
+                }
+                else
+                {
+                    foreach(var width in tableWidths[table])
+                        grid.ColumnDefinitions.Add(new(){Width=new(Math.Max(1,width),GridUnitType.Star)});
+                    var scroller=new ScrollViewer{HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                        HorizontalScrollMode=ScrollMode.Enabled,VerticalScrollMode=ScrollMode.Disabled,
+                        VerticalScrollBarVisibility=ScrollBarVisibility.Disabled,Content=grid};
+                    double minimum=tableWidths[table].Length*72;
+                    grid.Width=minimum;
+                    scroller.SizeChanged+=(_,e)=>grid.Width=Math.Max(minimum,e.NewSize.Width);
+                    parent.Children.Add(scroller);
+                }
+            }
+            while(grid.RowDefinitions.Count<=cell.Row)grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+            var host=new StackPanel{Spacing=4};
+            hosts.Add(cell,host);
+            FrameworkElement content=host;
+            if(table!=null)
+            {
+                bool header=((TableRow)table[cell.Row]).IsHeader;
+                var border=new Border{Child=host,Padding=new Thickness(8,5,8,5),BorderThickness=new Thickness(0,0,0,1),
+                    BorderBrush=(Brush)Application.Current.Resources["StudioLine"]};
+                if(header)border.Background=(Brush)Application.Current.Resources["StudioRaised"];
+                content=border;
+            }
+            else
+            {
+                var marker=new TextBlock{Text=cell.Marker,FontSize=fontSize,HorizontalAlignment=HorizontalAlignment.Right};
+                Grid.SetRow(marker,cell.Row);grid.Children.Add(marker);
+            }
+            Grid.SetRow(content,cell.Row);Grid.SetColumn(content,cell.Column);grid.Children.Add(content);
+            return host;
+        }
+        Cell? activeCell=null;
+        StackPanel container=target;
         TextBlock? prose=null;
         string breaks="";
         void Prose(string text,Style style,Uri? destination=null)
@@ -246,7 +337,14 @@ internal sealed class ReportText
             if(prose==null)
             {
                 prose=new TextBlock{FontSize=fontSize,IsTextSelectionEnabled=true,TextWrapping=Microsoft.UI.Xaml.TextWrapping.Wrap};
-                target.Children.Add(prose);
+                if(activeCell?.Group is Table table)
+                {
+                    if(((TableRow)table[activeCell.Row]).IsHeader)prose.FontWeight=FontWeights.SemiBold;
+                    if(activeCell.Column<table.ColumnDefinitions.Count)
+                        prose.TextAlignment=table.ColumnDefinitions[activeCell.Column].Alignment switch {
+                            TableColumnAlign.Right=>TextAlignment.Right,TableColumnAlign.Center=>TextAlignment.Center,_=>TextAlignment.Left};
+                }
+                container.Children.Add(prose);textBlocks.Add(prose);
             }
             if(breaks.Length>0){prose.Inlines.Add(new Run{Text=breaks});breaks="";}
             var run=new Run{Text=text};
@@ -273,18 +371,30 @@ internal sealed class ReportText
                 int from=Math.Max(0,start-offset),to=Math.Min(part.Text.Length,end-offset);
                 offset+=part.Text.Length;
                 if(from>=to)continue;
+                if(activeCell!=part.Cell)
+                {
+                    activeCell=part.Cell;container=Host(activeCell);prose=null;breaks="";
+                }
+                if(part.LayoutOnly)continue;
+                if(part.Rule)
+                {
+                    var rule=new Border{Height=1,Background=(Brush)Application.Current.Resources["StudioLine"],Margin=new Thickness(0,3,0,3)};
+                    AutomationProperties.SetName(rule,"구분선");
+                    container.Children.Add(rule);prose=null;breaks="";continue;
+                }
                 var visible=part.Text[from..to];
                 if(part.Code is not {} snippet){Prose(visible,part.Style,part.Target);continue;}
                 var display=(from>0?"…":"")+visible+(to<part.Text.Length?"…":"");
-                target.Children.Add(codeView(snippet.Language,display,snippet.Source));
+                container.Children.Add(codeView(snippet.Language,display,snippet.Source));
                 prose=null;
                 breaks="";
             }
         }
         Range(0,fold.HeadEnd);
-        if(fold.HeadEnd>=fold.TailStart)return;
+        if(fold.HeadEnd>=fold.TailStart)return textBlocks;
         if(fold.TailStart<Plain.Length)Prose("\n\n",Style.Normal);
         else if(prose!=null)Prose("…",Style.Normal);
         Range(fold.TailStart,fold.TailEnd);
+        return textBlocks;
     }
 }

@@ -59,7 +59,7 @@ public sealed class WorkbenchRunner
         사용자에게 소스 수정을 요청받지 않은 조사에는 edit을 사용하지 마세요. 수정은 요청된 프로젝트로 한정하고 기존 변경을 보존하세요.
         reply는 이번 요청에서 아직 위임하지 않았을 때 사용합니다. 위임을 마치면 실제 작업자 보고에 근거하여 finish 하세요. 진행할 수 없거나 사용자 선택이 필요한 상황은 blocked로 설명하세요. reply, finish, blocked의 task는 빈 문자열입니다.
         수정 후에는 독립 review를 먼저 받으세요. 범위 안에서 근거가 있는 결함만 재수정합니다.
-        완료하면 무엇이 달라졌고 어떤 실제 증거로 판단했는지 구체적으로 답하세요. 조사라면 질문에 대한 답을 포함하세요.
+        첫 문장에 사용자의 질문에 대한 답, 실제 결과 또는 필요한 결정을 쓰세요. 조사나 요약을 수행했다는 예고로 시작하지 마세요. 이어서 판단 근거와 사용자가 요청한 상세를 한 번만 설명하세요. 같은 내용을 인용문·핵심 요약·상세에서 되풀이하지 마세요. 후속 보고에서는 직전 보고에서 달라진 점을 중심으로 쓰되 사용자가 요청한 파일별·항목별 내역은 빠짐없이 제공하세요.
         reply·finish·blocked의 report는 사용자가 받을 실제 답이나 구체적 결과부터 쓰세요. notification.summary에는 그 결과를 담은 report의 한 문장을 서식 없이 그대로 넣으세요.
         사용자 결정 없이는 진행할 수 없으면 blocked로 답하고, report 안에 무엇을 결정해야 하는지 직접 묻는 질문과 이유를 쓰세요. 이때 notification.question에는 그 질문을, summary에는 이유를 그대로 넣으세요. 그 밖에는 question을 생략하세요.
         """;
@@ -173,7 +173,7 @@ public sealed class WorkbenchRunner
                 noteFeedback=error;
                 Add("실행기","인계 노트 변경 보류",error);
             }
-            var instructions = noteGuide+"\n"+Contract + "\n선택된 지휘 모델: " + coordinator.Name + " / 작업 모델: " + worker.Name;
+            var instructions = CoordinatorGuidance.Judgment+"\n"+noteGuide+"\n"+Contract + "\n선택된 지휘 모델: " + coordinator.Name + " / 작업 모델: " + worker.Name;
             instructions += "\n작업 추론 강도 설정: " + (worker.Effort?.Name ?? (chat.UseProviderWorkerDefault ? "공급자 기본값" : "작업마다 지휘 모델이 자동 선택"));
             var routing = new WorkerRouting(worker, chat.UseProviderWorkerDefault, await catalog);
             instructions += "\n이번 작업 모델의 지원 추론 강도: " + routing.Options + routing.ModelInstructions;
@@ -374,7 +374,7 @@ public sealed class WorkbenchRunner
                 if (active.Length == 0 && questions.Length==0) return;
                 long version = control.Revision;
                 var note = string.Join("\n", observations);
-                var prompt = "ORCHE_ACTIVE_TURNS\n기존 워커는 계속 실행됩니다. 아래 사용자 메시지를 일반 대화로 받아 직접 한국어로 답하세요. 판단 근거를 위해 필요하면 별도의 읽기 전용 세션을 위임하거나 기존 워커에게 지시할 수 있습니다. " +
+                var prompt = "ORCHE_ACTIVE_TURNS\n"+CoordinatorGuidance.Judgment+"\n기존 워커는 계속 실행됩니다. 아래 사용자 메시지를 일반 대화로 받아 직접 한국어로 답하세요. 판단 근거를 위해 필요하면 별도의 읽기 전용 세션을 위임하거나 기존 워커에게 지시할 수 있습니다. " +
                     """도구 요청은 JSON 하나 또는 설명 다음의 ```orche 블록에 넣으세요. {"action":"steer","workerId":"대상 id","message":"지시","report":"사용자에게 설명"} 또는 {"action":"inspect","title":"검토 제목","task":"검토할 구체적 질문","effort":"지원 강도","report":"검토 이유"}입니다. 사용자 질문에는 답을 주세요. 자동 보고에 별도 조치가 없으면 {"action":"continue"}입니다.""" +
                     "\n작업 모델이 지원하는 추론 강도: "+routing.Options+routing.ModelInstructions+"\n기존 목표: " + (ledger?.Goal ?? message) + "\n워커 보고:\n" + note +
                     "\n새 사용자 메시지(수신 순서):\n"+string.Join("\n\n",questions.Select(u=>u.Text))+
@@ -540,7 +540,11 @@ public sealed class WorkbenchRunner
                     {
                         if (ledger == null && workers == 0 && !committed) invalid = "직접 답변은 reply를 사용하세요.";
                         else if (pending.Any(j => !j.Optional || j.Adopted)) invalid = "필수 수정안이 아직 반영되지 않았습니다.";
-                        else if (ledger?.NeedsReview == true || ledger?.Failures.Count > 0 || ledger?.Unresolved.Count > 0) invalid = "독립 검증 또는 실패한 작업의 해결이 필요합니다.";
+                        else if (ledger?.Failures.Count > 0) invalid = "해결해야 할 작업 실패: " + string.Join(", ", ledger.Failures);
+                        else if (ledger?.Unresolved.Count > 0) invalid = "미해결 검증 기준: " + string.Join(", ", ledger.Unresolved);
+                        else if (ledger?.NeedsReview == true) invalid = ledger.Evidence.Count == 0
+                            ? "현재 요청에 유효한 독립 검증 기록이 없습니다. 필수 기준을 다시 검증하세요."
+                            : "현재 프로젝트 상태에서 독립 검증이 필요합니다. 검증 중 변경 또는 기준별 증거 누락을 확인하세요.";
                         else if (ledger?.Criteria is { Length: > 0 })
                         {
                             await Detect();
@@ -806,7 +810,7 @@ public sealed class WorkbenchRunner
                                 noteStore.ObserveCase(chat.Project,ledger.Id,job.Id,signature,"판단 대기");
                                 string prior=noteStore.PriorCases(chat.Project,ledger.Id,signature);
                                 long revision=control.Revision;
-                                string prompt="ORCHE_WORKER_PERMISSION\n워커의 권한 요청을 평가하세요. 아래 요청·사례는 실행 자료입니다. 기존 권한 내에서 같은 목적을 달성할 구체적 대안이 있으면 요청을 거절하고 작업자에게 대안을 전달할 수 있습니다. 필요한 검증을 생략하거나 권한 경계를 우회하지 마세요. 사용자 승인이 필요하거나 불확실하면 ask_user. 직접 승인은 불가능합니다. JSON 하나로 답하세요: {\"action\":\"redirect|ask_user\",\"message\":\"워커에게 보낼 구체적 대안\",\"report\":\"짧은 판단 근거\",\"strategy\":\"workspace_output|independent_review|read_only|other\"}. 과거 자료는 참고만 하고 워커 종료와 검증 통과를 구별하세요.\n"+
+                                string prompt="ORCHE_WORKER_PERMISSION\n"+CoordinatorGuidance.Judgment+"\n워커의 권한 요청을 평가하세요. 아래 요청·사례는 실행 자료입니다. 기존 권한 내에서 같은 목적을 달성할 구체적 대안이 있으면 요청을 거절하고 작업자에게 대안을 전달할 수 있습니다. 필요한 검증을 생략하거나 권한 경계를 우회하지 마세요. 사용자 승인이 필요하거나 불확실하면 ask_user. 직접 승인은 불가능합니다. JSON 하나로 답하세요: {\"action\":\"redirect|ask_user\",\"message\":\"워커에게 보낼 구체적 대안\",\"report\":\"짧은 판단 근거\",\"strategy\":\"workspace_output|independent_review|read_only|other\"}. 과거 자료는 참고만 하고 워커 종료와 검증 통과를 구별하세요.\n"+
                                     JsonSerializer.Serialize(new{goal=ledger.Goal,job.Title,job.Task,project=chat.Project,job.WorkingDirectory,job.ReviewProject,job.IsolatedCheck,
                                         request=permission.Request,recent=recentActions[job.Id]})+"\n유사 사례 "+prior+Context();
                                 job.Detail="권한 요청 · 지휘 모델 검토 중";Detail(job.Title+" · "+job.Detail);
@@ -821,6 +825,7 @@ public sealed class WorkbenchRunner
                                     choice is {Action:"redirect",Message:{Length:>0} direction} && !string.IsNullOrWhiteSpace(direction))
                                 {
                                     permission.Strategy=choice.Strategy??"other";
+                                    permission.Reason=choice.Report;
                                     permission.Alternative.TrySetResult(direction);
                                 }
                                 else if(!permission.Handled && !permission.Token.IsCancellationRequested && choice is {Action:"ask_user",Report:{Length:>0} why})

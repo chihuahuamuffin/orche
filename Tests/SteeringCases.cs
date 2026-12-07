@@ -40,10 +40,17 @@ internal static class SteeringCases
                     if (Path.GetFileName(Environment.CurrentDirectory) == "progress-translation")
                     {
                         File.AppendAllText(Path.Combine(state, "translations.log"), "translate\n");
+                        if (File.Exists(Path.Combine(state,"hold-translation")))
+                            while (!File.Exists(Path.Combine(state,"release-translation"))) await Task.Delay(25);
                         SendMessage(File.Exists(Path.Combine(state, "fail-translation")) ? "Unavailable" : "세션이 대기열을 소유하는지 확인하고 있습니다.");
                     }
                     else
                     {
+                        if(File.Exists(Path.Combine(state,"hold-translation")))
+                        {
+                            Send("agent_thought_chunk",new {type="text",text="대기열을 살펴보고 있습니다.\n"});
+                            while(!File.Exists(Path.Combine(state,"next-note")))await Task.Delay(25);
+                        }
                         Send("agent_thought_chunk", new { type = "text", text = "Checking whether the session owns the queue." });
                         if (File.Exists(Path.Combine(state, "hold-answer")))
                             while (!File.Exists(Path.Combine(state, "release-answer"))) await Task.Delay(25);

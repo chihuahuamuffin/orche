@@ -13,13 +13,15 @@ namespace LocalWorkbench;
 internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
 {
     internal static readonly uint RestoreMessage=RegisterWindowMessage("LocalWorkbench.Restore.v1");
+    private static readonly uint taskbarButtonCreated=RegisterWindowMessage("TaskbarButtonCreated");
     private readonly MainWindow window;
     private readonly AppWindow appWindow;
     private readonly Icon? applicationIcon;
     private readonly Forms.ContextMenuStrip menu = new();
     private readonly Forms.NotifyIcon icon;
     private AppNotificationManager? notifications;
-    private string? balloonChatId;
+    private (string Chat,string Report)? balloonTarget;
+    internal static string AlertTag(string chat,string report)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(chat+"/"+report)))[..16];
 
     public TrayIcon(MainWindow window)
     {
@@ -36,8 +38,11 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
         AssignHandle(WindowNative.GetWindowHandle(window));
         appWindow.Closing+=OnClosing;
         window.BackgroundResult+=ShowResult;
+        window.PmAttentionNeeded+=ShowAttention;
+        window.PmBadgeChanged+=RefreshBadge;
+        RefreshBadge();
         window.ResultRead+=DismissResult;
-        icon.BalloonTipClicked+=(_,_)=>{if(balloonChatId!=null)OpenResult(balloonChatId);};
+        icon.BalloonTipClicked+=(_,_)=>{if(balloonTarget is {} target)OpenResult(target.Chat,target.Report);};
         RegisterNotifications();
     }
 
@@ -59,31 +64,40 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     private void NotificationInvoked(AppNotificationManager sender,AppNotificationActivatedEventArgs args)
     {
         if(args.Arguments.TryGetValue("chat",out var chatId))
-            window.DispatcherQueue.TryEnqueue(()=>OpenResult(chatId));
+        {
+            args.Arguments.TryGetValue("report",out var report);
+            window.DispatcherQueue.TryEnqueue(()=>OpenResult(chatId,report));
+        }
     }
-    private void OpenResult(string chatId)
+    private void OpenResult(string chatId,string? report)
     {
         if(window.ExitRequested)return;
-        window.OpenResult(chatId);
         Restore();
+        window.OpenResult(chatId,report);
     }
     private void ShowResult(Conversation chat)
     {
         var report=new ReportText(chat.Messages[^1].Text);
         var (title,body)=ResultNotification.Format(chat,report.Plain,report.PreviewText);
+        ShowAlert(chat,chat.Messages[^1].NavigationKey,title,body);
+    }
+    private void ShowAttention(Conversation pm,ChatLine report)=>ShowAlert(pm,report.NavigationKey,report.PmSourceTitle+" · 확인 필요",report.Text[(report.PmSourceTitle!.Length+3)..]);
+    private void RefreshBadge()=>TaskbarBadge.Set(Handle,window.UnreadPmCount);
+    private void ShowAlert(Conversation chat,string report,string title,string body)
+    {
         try
         {
             if(notifications!=null)
             {
-                var alert=new AppNotificationBuilder().AddArgument("chat",chat.Id)
+                var alert=new AppNotificationBuilder().AddArgument("chat",chat.Id).AddArgument("report",report)
                     .AddText(title).AddText(body).BuildNotification();
-                alert.Tag=chat.UnreadResultTag!;
+                alert.Tag=AlertTag(chat.Id,report);
                 notifications.Show(alert);
                 return;
             }
         }
         catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
-        balloonChatId=chat.Id;
+        balloonTarget=(chat.Id,report);
         try {icon.ShowBalloonTip(5000,title,body,Forms.ToolTipIcon.None);}
         catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
     }
@@ -98,6 +112,7 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     {
         if(message.Msg==RestoreMessage){Restore();return;}
         base.WndProc(ref message);
+        if(message.Msg==taskbarButtonCreated)RefreshBadge();
     }
     private void Restore()
     {
@@ -115,6 +130,8 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     {
         appWindow.Closing-=OnClosing;
         window.BackgroundResult-=ShowResult;
+        window.PmAttentionNeeded-=ShowAttention;
+        window.PmBadgeChanged-=RefreshBadge;
         window.ResultRead-=DismissResult;
         if(notifications!=null)
         {

@@ -29,6 +29,16 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public string[]? PmSessionIds {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PmSourceTitle {get;init;}
+    public string? PmActorRole {get;init;}
+    public WorkerPermission? PmOriginalRequest {get;init;}
+    public string? PmReplyTo {get;init;}
+    public string? PmEventKey {get;init;}
+    public bool PmUnread {get;set;}
+    public DateTimeOffset? ReportUpdatedAt {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string NavigationKey=>PmEventKey??("message/"+Time.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    public bool PmAttention {get;init;}
+    public bool PmApprovalPending {get;init;}
     public string? WorkerTitle { get; init; }
     public WorkerEffortRule[]? EffortRules { get; set; }
     public string? BatchId { get; init; }
@@ -69,6 +79,7 @@ public sealed class Conversation
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Project { get; set; } = "";
     public bool AutomaticRecoveryUsed {get;set;}
+    public string? PmRunKey {get;set;}
     public ProjectBoard? Board { get; set; }
     public string? ReconnectedFrom { get; set; }
     public string Title { get; set; } = "새 대화";
