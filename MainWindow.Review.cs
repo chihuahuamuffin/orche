@@ -6,6 +6,10 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Storage;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace LocalWorkbench;
 
@@ -15,11 +19,13 @@ public sealed partial class MainWindow
     {
         public override string ToString()=>Label;
     }
+    private readonly SemaphoreSlim thumbnailSlots=new(4,4);
+    private long thumbnailGeneration;
+    private CancellationTokenSource? thumbnailRequests;
     private bool smallNav,reviewNav;
     private bool followTranscriptEnd=true,transcriptScrollQueued;
     private double lastTranscriptOffset;
     private const double EndTolerance=2;
-    private readonly HashSet<ChatLine> openWorkLogs=new(ReferenceEqualityComparer.Instance);
 
     private void LayoutPanels()
     {
@@ -43,6 +49,8 @@ public sealed partial class MainWindow
         BottomDetail.Height=new(stacked?Math.Min(440,WorkspaceGrid.ActualHeight*.43):0);
         RightCol.Width=new(detailsOpen && !stacked?Math.Min(640,(width-LeftCol.Width.Value)*.46):0);
         DetailsArea.Visibility=ToVisibility(detailsOpen);
+        PmSessionScroll.Visibility=ToVisibility(detailsOpen && pmDetailSession!=null);
+        WorkerDetailsBody.Visibility=ToVisibility(pmDetailSession==null);
         DetailsButton.Content=detailsOpen?"상세 닫기":"작업 상세";
         UpdateModelButton(ComposeTools.ActualWidth);
     }
@@ -74,7 +82,7 @@ public sealed partial class MainWindow
     private void ToggleDetails(object sender,RoutedEventArgs e)=>ToggleDetails();
     private void ToggleDetails()
     {
-        detailsOpen=!detailsOpen;reviewNav=false;LayoutPanels();if(detailsOpen)DrawDetails();
+        pmDetailSession=null;detailsOpen=!detailsOpen;reviewNav=false;LayoutPanels();if(detailsOpen)DrawDetails();
     }
     private void DetailTab(SelectorBar sender,SelectorBarSelectionChangedEventArgs e)
     {
@@ -83,9 +91,10 @@ public sealed partial class MainWindow
     }
     private void ShowDetail(int mode,ChatLine? request,ChatLine? worker=null)
     {
-        followLatest=false;inspectedRequest=request;selectedWorker=worker;
+        pmDetailSession=null;followLatest=false;inspectedRequest=request;selectedWorker=worker;
         if(!detailsOpen)reviewNav=false;
         detailMode=mode;detailsOpen=true;LayoutPanels();DrawDetails();
+        DetailScroll.ChangeView(null,0,null,true);
     }
     private void TurnChanged(object sender,SelectionChangedEventArgs e)
     {
@@ -129,20 +138,27 @@ public sealed partial class MainWindow
         UpdateModelButton(ComposeTools.ActualWidth);
         bool empty=current==null || current.Messages.Count==0;
         Welcome.Visibility=ToVisibility(empty);WelcomeOpen.Visibility=ToVisibility(current==null);
-        WelcomeTitle.Text=current==null?"어느 프로젝트에서 작업할까요?":"어떤 작업을 맡길까요?";
+        WelcomeTitle.Text=current==null?"어느 프로젝트에서 작업할까요?":current.Board!=null?"PM에게 어떤 일을 맡길까요?":"어떤 작업을 맡길까요?";
         WelcomeHint.Text=current==null?"작업할 로컬 폴더를 선택하세요.":"증상이나 원하는 결과를 적고, 필요한 캡처를 붙여넣으세요.";
-        ChatStatus.Text=current?.Status??"";ChatStatus.Visibility=ToVisibility(!empty);
+        ChatStatus.Text=current?.Status??"";ChatStatus.Visibility=ToVisibility(!empty && current?.Board==null);
         DetailsButton.IsEnabled=!empty;
+        activeWorkerCard=null;
+        thumbnailGeneration++;
+        thumbnailRequests?.Cancel();
+        thumbnailRequests?.Dispose();
+        thumbnailRequests=null;
         messageAnchors.Clear();Transcript.Children.Clear();DraftAttachments.Children.Clear();
         if(current!=null)
         {
             DrawTranscript(current.Messages);
             foreach(var file in current.DraftFiles)DraftAttachments.Children.Add(SmallButton(file.Name,()=>Preview(file,true)));
         }
-        SyncMessageIndex();QueueTranscriptScroll();DrawDetails();Controls();
+        SyncMessageIndex();QueueTranscriptScroll();DrawDetails();Controls();UpdateLivePreview();
+        RefreshIndexAfterLayout();
     }
     private void TranscriptViewChanged(object? sender,ScrollViewerViewChangedEventArgs e)
     {
+        UpdateLiveActivity();
         double offset=ChatScroll.VerticalOffset;
         if(ChatScroll.ScrollableHeight-offset<=EndTolerance)followTranscriptEnd=true;
         else if(offset<lastTranscriptOffset)followTranscriptEnd=false;
@@ -176,73 +192,278 @@ public sealed partial class MainWindow
         if(LatestMessageButton.FocusState==FocusState.Keyboard)Composer.Focus(FocusState.Keyboard);
         QueueTranscriptScroll();
     }
-    private static bool IsOutcome(ChatLine line)=>line.Kind is "직접 답변" or "최종 보고" or "미해결 보고" or "오류" or "중지" or "반복 한도" or "복구";
-    private static bool IsActivity(ChatLine line)=>line.Kind is "작업 보고" or "작업 실패" || line.Kind.StartsWith("위임",StringComparison.Ordinal);
-
     private void DrawTranscript(List<ChatLine> messages)
     {
         ChatLine? request=null;
-        var activity=new List<ChatLine>();
-        void FlushActivity()
-        {
-            foreach(var work in activity)Transcript.Children.Add(MessageView(work,request));
-            activity.Clear();
-        }
+        StackPanel? reportLinks=null;
+        var attempts=messages.SelectMany(m=>m.Run?.Attempts??[]).ToLookup(j=>j.Id);
+        var grouped=new HashSet<string>();
+        activeWorkerCard=null;
         foreach(var line in messages)
         {
-            if(request!=null && IsActivity(line)){activity.Add(line);continue;}
-            if(request!=null && IsOutcome(line))
+            if(TranscriptPresentation.IsWorkerReport(line) && request is {} owner)
             {
-                Transcript.Children.Add(MessageView(line,request));
-                if(activity.Count>0)
+                if(line.WorkerId!=null && grouped.Contains(line.WorkerId))continue;
+                if(reportLinks==null)
                 {
-                    Transcript.Children.Add(WorkLog(request,activity.ToArray()));
-                    activity.Clear();
+                    reportLinks=new StackPanel{Spacing=2};
+                    Transcript.Children.Add(reportLinks);
                 }
-                AddEvidenceLinks(request);
+                string label=TranscriptPresentation.WorkerReportLabel(line);
+                var link=SmallButton(label,()=>ShowDetail(0,owner,line));
+                link.HorizontalAlignment=HorizontalAlignment.Left;
+                link.MaxWidth=double.PositiveInfinity;
+                link.Content=new TextBlock{Text=label+"  ›",MaxLines=1,TextTrimming=TextTrimming.CharacterEllipsis};
+                AutomationProperties.SetName(link,label);
+                ToolTipService.SetToolTip(link,label);
+                reportLinks.Children.Add(link);
                 continue;
             }
-            FlushActivity();
+            reportLinks=null;
             if(line.IsRequest)request=line;
             var view=MessageView(line,request);
             Transcript.Children.Add(view);
+            if(request!=null && line.Kind.StartsWith("위임") &&
+                (line.Workers ?? attempts[line.AssignedWorkerId??""].Take(1).ToArray()) is {Length:>0} jobs)
+            {
+                foreach(var job in jobs)grouped.Add(job.Id);
+                var turn=ForRequest(request);
+                bool active=CurrentRun!=null && ReferenceEquals(request,messages.LastOrDefault(m=>m.IsRequest)) &&
+                    (jobs.Any(j=>j.Status is "대기" or "실행 중") || ReferenceEquals(line,turn.LastOrDefault(m=>m.Kind.StartsWith("위임")))) && !turn.Any(TranscriptPresentation.IsOutcome);
+                var card=WorkerSummaryCard(line,request,jobs,turn,active);
+                Transcript.Children.Add(card);
+                if(active)activeWorkerCard=card;
+            }
             if(line.Author=="나")messageAnchors.Add((line,view));
+            if(line.ProgressNotes is {Count:>0} && current!=null)
+                Transcript.Children.Add(ProgressHistoryView(current,line));
+            if(request!=null && TranscriptPresentation.IsOutcome(line))AddEvidenceLinks(request);
         }
-        FlushActivity();
     }
-    private Expander WorkLog(ChatLine request,ChatLine[] activity)
+    private Expander? activeWorkerCard;
+    private readonly Dictionary<ChatLine,(bool Active,bool Open)> workerFolds=new(ReferenceEqualityComparer.Instance);
+    private static FrameworkElement ProgressLabel(FrameworkElement label, ModelChoice? speaker, string name, bool worker=false)
     {
-        var reports=activity.Where(m=>m.Kind=="작업 보고").ToArray();
-        var names=string.Join(", ",reports.Select(m=>m.Model?.Name??m.Author).Distinct());
-        var label=reports.Length switch {0=>"위임 기록",1=>names+" · 작업 보고",_=>names+" · 작업 보고 "+reports.Length+"건"};
-        var fold=(Expander)((DataTemplate)Surface.Resources["WorkLogTemplate"]).LoadContent();
-        fold.Header=label;
-        AutomationProperties.SetName(fold,label);
-        fold.Expanding+=(_,_)=>{
-            openWorkLogs.Add(request);
-            if(fold.Content!=null)return;
-            var feed=new StackPanel{Spacing=12};
-            foreach(var step in activity)feed.Children.Add(MessageView(step,request));
-            fold.Content=feed;
-        };
-        fold.Collapsed+=(_,_)=>openWorkLogs.Remove(request);
-        fold.IsExpanded=openWorkLogs.Contains(request);
-        return fold;
+        if(SpeakerLogo(speaker,name,worker) is not {} logo)return label;
+        var row=new Grid{ColumnSpacing=6};
+        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        row.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
+        var icon=new ContentPresenter{Content=name,ContentTemplate=logo,Width=16,Height=16,VerticalAlignment=VerticalAlignment.Center};
+        AutomationProperties.SetAutomationId(icon,"ProgressSpeakerLogo");
+        row.Children.Add(icon);Grid.SetColumn(label,1);row.Children.Add(label);
+        return row;
     }
+    private Expander WorkerSummaryCard(ChatLine assignment,ChatLine owner,WorkerRun[] jobs,IReadOnlyList<ChatLine> turn,bool active)
+    {
+        var content=new StackPanel{Spacing=8};
+        var reports=turn.Where(TranscriptPresentation.IsWorkerReport).ToLookup(m=>m.WorkerId);
+        int received=jobs.Count(j=>reports[j.Id].Any());
+        string model=jobs[0].AssignedModel?.Name??"작업자";
+        string stage=!active?model+" 작업 기록":received==jobs.Length?assignment.Author+" · 보고 종합 중":model+" · 작업 중";
+        var heading=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,IsHitTestVisible=false};
+        if(active)heading.Children.Add(new ProgressRing{IsActive=true,Width=14,Height=14,MinWidth=0,MinHeight=0});
+        bool synthesizing=active && received==jobs.Length;
+        heading.Children.Add(ProgressLabel(Text($"{stage}　보고 {received}/{jobs.Length}",13,true),
+            synthesizing?assignment.Model:jobs[0].AssignedModel,synthesizing?assignment.Author:model,!synthesizing));
+        var card=new Expander{Header=heading,Content=content,
+            IsExpanded=workerFolds.TryGetValue(assignment,out var fold) && fold.Active==active?fold.Open:active,
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        AutomationProperties.SetAutomationId(card,"WorkerSummary");
+        card.Expanding+=(_,_)=>workerFolds[assignment]=(active,true);
+        card.Collapsed+=(_,_)=>workerFolds[assignment]=(active,false);
+        foreach(var job in jobs)
+        {
+            var report=reports[job.Id].FirstOrDefault();
+            var row=new StackPanel{Spacing=1};
+            FrameworkElement title=report!=null?SmallButton(TranscriptPresentation.WorkerReportLabel(report),()=>ShowDetail(0,owner,report)):Text(job.DisplayTitle,13,true);
+            row.Children.Add(ProgressLabel(title,job.AssignedModel,job.AssignedModel?.Name??"작업자",true));
+            var status=Text("",12);
+            var summary=Text("",13);
+            summary.MaxLines=2;summary.TextTrimming=TextTrimming.CharacterEllipsis;
+            string prose=ReportText.ToPlainSummary(report?.Text??job.Task);
+            var sentenceEnd=System.Text.RegularExpressions.Regex.Match(prose,@"[.!?。](?=\s)");
+            string fallback=Clip(sentenceEnd.Success?prose[..(sentenceEnd.Index+1)]:prose,220);
+            void Refresh()
+            {
+                status.Text=report!=null?report.Kind=="작업 실패"?"실패":"보고 도착":job.Detail;
+                summary.Text=report==null && job.PublicUpdate.Length>0?job.PublicUpdate:fallback;
+            }
+            void Changed(object? sender,System.ComponentModel.PropertyChangedEventArgs args)=>Refresh();
+            row.Loaded+=(_,_)=>{job.PropertyChanged+=Changed;Refresh();};
+            row.Unloaded+=(_,_)=>job.PropertyChanged-=Changed;
+            Refresh();row.Children.Add(status);row.Children.Add(summary);content.Children.Add(row);
+        }
+        return card;
+    }
+    private Expander ProgressHistoryView(Conversation chat,ChatLine line)
+    {
+        var history=new Expander{Header="진행 기록",HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        AutomationProperties.SetAutomationId(history,"ProgressHistory");
+        history.Expanding+=(_,_)=>{
+            expandedProgress.Add(line);
+            var items=new StackPanel{Spacing=8};
+            foreach(var note in line.ProgressNotes!)
+            {
+                items.Children.Add(ProgressLabel(Text($"{note.Model.Name} · {note.Time:HH:mm}",12,true),note.Model,note.Model.Name));
+                var body=Text(note.Display,13);
+                items.Children.Add(body);
+                var retry=SmallButton("한국어로 다시 보기",()=>_=LocalizeProgress(chat,note));
+                items.Children.Add(retry);
+                var original=Fold("원문 보기",note.Original);
+                items.Children.Add(original);
+                void Refresh()
+                {
+                    body.Text=note.Display;
+                    retry.Visibility=ToVisibility(!note.Translating && note.LocalizedLength<note.Original.Length);
+                }
+                void Changed(object? sender,System.ComponentModel.PropertyChangedEventArgs args)=>Refresh();
+                body.Loaded+=(_,_)=>{note.PropertyChanged+=Changed;Refresh();};
+                body.Unloaded+=(_,_)=>note.PropertyChanged-=Changed;
+                Refresh();
+            }
+            history.Content=items;
+        };
+        history.Collapsed+=(_,_)=>{expandedProgress.Remove(line);history.Content=null;};
+        history.IsExpanded=expandedProgress.Contains(line);
+        return history;
+    }
+    // Consecutive images share a row when both cells fit the measured bubble.
+    private sealed class ThumbnailPair : Panel
+    {
+        private const double CellWidth=144, Gap=6;
+        private bool twoColumns;
+
+        protected override Size MeasureOverride(Size available)
+        {
+            double width=Math.Min(CellWidth,available.Width);
+            foreach(var child in Children)child.Measure(new Size(width,available.Height));
+            Size first=Children[0].DesiredSize;
+            if(Children.Count==1)return first;
+            Size second=Children[1].DesiredSize;
+            twoColumns=available.Width>=2*CellWidth+Gap;
+            return twoColumns
+                ?new Size(first.Width+Gap+second.Width,Math.Max(first.Height,second.Height))
+                :new Size(Math.Max(first.Width,second.Width),first.Height+Gap+second.Height);
+        }
+        protected override Size ArrangeOverride(Size final)
+        {
+            double width=Math.Min(CellWidth,final.Width);
+            Size first=Children[0].DesiredSize;
+            Children[0].Arrange(new Rect(0,0,Math.Min(width,first.Width),first.Height));
+            if(Children.Count==2)
+            {
+                Children[1].Arrange(new Rect(twoColumns?first.Width+Gap:0,twoColumns?0:first.Height+Gap,width,Children[1].DesiredSize.Height));
+            }
+            return final;
+        }
+    }
+
+    private Button ThumbnailButton(Attachment file,int width,int height)
+    {
+        long generation=thumbnailGeneration;
+        var token=(thumbnailRequests??=new()).Token;
+        Button button=null!;
+        button=SmallButton(file.Name,()=>Preview(file,false,Fallback));
+        void Fallback()
+        {
+            if(closing || generation!=thumbnailGeneration)return;
+            button.ClearValue(Control.BorderThicknessProperty);
+            button.Content=file.Name;
+            button.Padding=new Thickness(7,3,7,3);
+        }
+        button.MaxWidth=width;
+        ToolTipService.SetToolTip(button,file.Name);
+        AutomationProperties.SetName(button,file.Name);
+        button.Loaded+=Load;
+        async void Load(object sender,RoutedEventArgs args)
+        {
+            button.Loaded-=Load;
+            bool obsolete()=>closing || generation!=thumbnailGeneration;
+            if(obsolete())return;
+            try{await thumbnailSlots.WaitAsync(token);}
+            catch(OperationCanceledException){return;}
+            try
+            {
+                if(obsolete())return;
+                double scale=button.XamlRoot.RasterizationScale;
+                var stored=await StorageFile.GetFileFromPathAsync(file.Path);
+                using var stream=await stored.OpenReadAsync();
+                if(obsolete())return;
+                var decoder=await BitmapDecoder.CreateAsync(stream);
+                if(obsolete())return;
+                double ratio=Math.Min(1,Math.Min(width*scale/decoder.OrientedPixelWidth,height*scale/decoder.OrientedPixelHeight));
+                var source=new BitmapImage {
+                    DecodePixelWidth=Math.Max(1,(int)(decoder.OrientedPixelWidth*ratio)),
+                    DecodePixelHeight=Math.Max(1,(int)(decoder.OrientedPixelHeight*ratio))
+                };
+                var image=new Image{MaxWidth=width,MaxHeight=height,Stretch=Stretch.Uniform};
+                bool failed=false;
+                image.ImageFailed+=(_,_)=>{failed=true;Fallback();};
+                stream.Seek(0);
+                await source.SetSourceAsync(stream);
+                if(obsolete())return;
+                image.Source=source;
+                if(failed)return;
+                button.BorderThickness=new Thickness(0);
+                button.Padding=new Thickness(0);
+                button.Content=new Border{CornerRadius=new CornerRadius(6),Child=image};
+            }
+            catch(Exception){Fallback();}
+            finally{thumbnailSlots.Release();}
+        }
+        return button;
+    }
+
     private FrameworkElement UserMessageView(ChatLine line)
     {
         var row=(StackPanel)((DataTemplate)Surface.Resources["UserMessageTemplate"]).LoadContent();
         var body=(TextBlock)row.FindName("UserBody");
-        var content=(StackPanel)row.FindName("UserContent");
+        var attachments=(StackPanel)row.FindName("UserAttachments");
         var actions=(StackPanel)row.FindName("UserActions");
         var time=(TextBlock)row.FindName("SentTime");
         var copy=(Button)row.FindName("CopyMessage");
         var icon=(FontIcon)copy.Content;
-        body.Text=line.Text;
+        var source=line.Text.ReplaceLineEndings("\n");
+        var lines=source.Split('\n');
+        if(source.Length>1200 || lines.Length>10)
+        {
+            var head=Clip(string.Join("\n",lines.Take(4)),280);
+            var tail=string.Join("\n",lines.TakeLast(Math.Min(2,Math.Max(1,lines.Length-4)))).TrimEnd();
+            if(tail.Length>140){int start=tail.Length-140;if(char.IsLowSurrogate(tail[start]))start++;tail=tail[start..];}
+            var preview=head.TrimEnd()+"\n…\n"+tail;
+            var toggle=new Button{Padding=new(6,2,6,2),FontSize=12};
+            void Draw(){bool open=expanded.Contains(line);body.Text=open?line.Text:preview;toggle.Content=open?"메시지 접기":"메시지 전체 보기";}
+            toggle.Click+=(_,_)=>{if(!expanded.Remove(line))expanded.Add(line);Draw();};
+            ((StackPanel)row.FindName("UserContent")).Children.Insert(1,toggle);
+            Draw();
+        }
+        else body.Text=line.Text;
         bool hasText=!string.IsNullOrWhiteSpace(line.Text);
         body.Visibility=copy.Visibility=ToVisibility(hasText);
-        if(line.Files!=null)
-            foreach(var file in line.Files)content.Children.Add(SmallButton(file.Name,()=>Preview(file,false)));
+        if(line.Files is {Length:>0} files)
+        {
+            attachments.Visibility=Visibility.Visible;
+            bool multiple=files.Count(file=>file.IsImage)>1;
+            ThumbnailPair? pair=null;
+            foreach(var file in files)
+            {
+                if(!file.IsImage)
+                {
+                    attachments.Children.Add(SmallButton(file.Name,()=>Preview(file,false)));
+                    pair=null;
+                    continue;
+                }
+                var button=ThumbnailButton(file,multiple?144:320,multiple?108:200);
+                if(!multiple){attachments.Children.Add(button);continue;}
+                if(pair==null || pair.Children.Count==2)
+                {
+                    pair=new ThumbnailPair();
+                    attachments.Children.Add(pair);
+                }
+                pair.Children.Add(button);
+            }
+        }
         time.Text=line.Time.ToLocalTime().ToString("t");
         AutomationProperties.SetName(time,"보낸 시각 "+time.Text);
 
@@ -270,30 +491,41 @@ public sealed partial class MainWindow
         }
         catch(Exception ex){Notify("메시지를 복사하지 못했습니다. "+ex.Message);}
     }
+    private Button ReportCopyButton(string label,string name,string id,string source)
+    {
+        var icon=new FontIcon{Glyph="\uE8C8",FontSize=13};
+        var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5};
+        content.Children.Add(icon);
+        content.Children.Add(new TextBlock{Text=label,FontSize=12,VerticalAlignment=VerticalAlignment.Center});
+        var button=new Button{Content=content,Style=(Style)Surface.Resources["QuietButton"],Padding=new(6,3,6,3)};
+        AutomationProperties.SetName(button,name);
+        AutomationProperties.SetAutomationId(button,id);
+        ToolTipService.SetToolTip(button,name);
+        button.Click+=(_,_)=>CopyMessage(source,icon);
+        button.PointerExited+=(_,_)=>icon.Glyph="\uE8C8";
+        button.LostFocus+=(_,_)=>icon.Glyph="\uE8C8";
+        return button;
+    }
+    private FrameworkElement CodeBlockView(string language,string visible,string source)
+    {
+        var card=(Border)((DataTemplate)Surface.Resources["ReportCodeTemplate"]).LoadContent();
+        var header=(Grid)card.FindName("BlockHeader");
+        ((TextBlock)card.FindName("BlockLanguage")).Text=language.ToLowerInvariant() switch
+            {""=>"코드","text" or "plaintext" or "txt"=>"텍스트",_=>language};
+        ((TextBlock)card.FindName("BlockContent")).Text=visible;
+        var copy=ReportCopyButton("블록 복사","블록 복사","CopyReportBlock",source);
+        Grid.SetColumn(copy,1);header.Children.Add(copy);
+        return card;
+    }
     private FrameworkElement WithReportCopy(FrameworkElement content,string source)
     {
         if(string.IsNullOrEmpty(source))return content;
-        var row=new Grid{Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent),ColumnSpacing=4};
-        row.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
-        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        var icon=new FontIcon{Glyph="\uE8C8",FontSize=13};
-        var button=new Button{Content=icon,Style=(Style)Surface.Resources["QuietButton"],Width=28,Height=26,MinWidth=0,MinHeight=0,
-            Padding=new(3),VerticalAlignment=VerticalAlignment.Top,Opacity=0};
-        AutomationProperties.SetName(button,"응답 전문 복사");
-        ToolTipService.SetToolTip(button,"응답 전문 복사");
-        bool hovered=false;
-        void Update()
-        {
-            button.Opacity=hovered || button.FocusState is FocusState.Keyboard or FocusState.Programmatic?1:0;
-            if(button.Opacity==0)icon.Glyph="\uE8C8";
-        }
-        row.PointerEntered+=(_,_)=>{hovered=true;Update();};
-        row.PointerExited+=(_,_)=>{hovered=false;Update();};
-        button.GotFocus+=(_,_)=>Update();
-        button.LostFocus+=(_,_)=>Update();
-        button.Click+=(_,_)=>CopyMessage(source,icon);
-        row.Children.Add(content);Grid.SetColumn(button,1);row.Children.Add(button);
-        return row;
+        var panel=new StackPanel{Spacing=4};
+        panel.Children.Add(content);
+        var copy=ReportCopyButton("응답 복사","응답 전문 복사","CopyReport",source);
+        copy.HorizontalAlignment=HorizontalAlignment.Left;
+        panel.Children.Add(copy);
+        return panel;
     }
     private static DataTemplate? SpeakerLogo(ModelChoice? model,string author,bool codexWorker=false)
     {
@@ -306,28 +538,65 @@ public sealed partial class MainWindow
     private FrameworkElement MessageView(ChatLine line,ChatLine? request)
     {
         if(line.Author=="나")return UserMessageView(line);
+        if(current is {Board:not null} manager && line.Kind=="작업 완료")
+        {
+            var completion=new StackPanel();
+            completion.Children.Add(Text("완료 · "+line.Text,13));
+            LinkPmReport(completion,manager,line.Text,line.PmSessionIds??[],false,line.PmSourceTitle);
+            return completion;
+        }
+        if(TranscriptPresentation.IsRuntimeOutcome(line))
+        {
+            var notice=TranscriptPresentation.FormatRuntimeNotice(line);
+            var banner=(Border)((DataTemplate)Surface.Resources["RuntimeNoticeTemplate"]).LoadContent();
+            var content=(StackPanel)banner.Child;
+            content.Children.Add(Text(notice.Title,13,true));
+            content.Children.Add(Text(notice.Message,14));
+            if(current is {} chat && CanResume(chat,line))
+            {
+                var resume=new Button{Content="작업 재개",HorizontalAlignment=HorizontalAlignment.Left};
+                resume.Click+=async (_,_)=>{
+                    if(!CanResume(chat,line))return;
+                    resume.IsEnabled=false;resume.Content="재개 중…";
+                    await Send(line);
+                };
+                content.Children.Add(resume);
+            }
+            if(notice.RawDetail!=null)content.Children.Add(SmallButton("원인 상세 보기",()=>ShowDetail(0,request,line)));
+            return banner;
+        }
+        if(line.Kind=="통합 결과")
+        {
+            return SmallButton("통합 결과 보기",()=>ShowDetail(0,request,line));
+        }
+        bool decision=TranscriptPresentation.IsCoordinatorDecision(line);
+        bool steering=line.Kind is "진행 중 지시" or "지시 전달 보류";
         var tile=new StackPanel{Spacing=4};
-        string kind=line.WorkerTitle==null?line.Kind:line.WorkerTitle+" · "+line.Kind;
+        string kind=line.WorkerTitle==null || steering?TranscriptPresentation.DisplayKind(line):line.WorkerTitle+" · "+TranscriptPresentation.DisplayKind(line);
         var caption=Text($"{line.Author}    {kind}    {line.Time:HH:mm}",12,true);
         caption.Opacity=.82;
         tile.Children.Add(caption);
-        var report=new ReportText(string.IsNullOrWhiteSpace(line.Text) && line.Files?.Length>0?"첨부 파일":line.Text);
+        string publicText=steering?TranscriptPresentation.FormatSteering(line).Summary:line.Text;
+        if(line.Author=="실행기" && line.Kind=="승인 처리")
+        {
+            var receipt=Text(publicText,14);
+            AutomationProperties.SetName(receipt,publicText);
+            AutomationProperties.SetAutomationId(receipt,"PmApprovalReceipt");
+            tile.Children.Add(receipt);
+            return WithReportCopy(tile,publicText);
+        }
+        var report=new ReportText(string.IsNullOrWhiteSpace(publicText) && line.Files?.Length>0?"첨부 파일":publicText,current?.Project);
         string value=report.Plain;
-        var fold=report.Collapsed(line.Kind,line.Notification?.Question);
-        var body=Text("",14);
+        var fold=decision?new ReportText.Fold(value.Length,value.Length,value.Length):report.Collapsed(line.Kind,line.Notification?.Question);
+        var body=new StackPanel{Spacing=8};
         void RenderBody(bool full)
         {
-            if(full)report.Render(body,value.Length);
-            else report.Render(body,fold);
+            report.Render(body,full?new(value.Length,value.Length,value.Length):fold,14,CodeBlockView,OpenReportLink);
+            if(current is {Board:not null} pm)
+                LinkPmReport(body,pm,line.Text,line.PmSessionIds??[],line.Kind=="PM 확인 필요" || !string.IsNullOrWhiteSpace(line.Notification?.Question),line.PmSourceTitle);
         }
         RenderBody(expanded.Contains(line));
         if(value.Length>0)tile.Children.Add(body);
-        if(line.Workers is {Length:>0} workers)
-        {
-            var cards=new ItemsControl{ItemsSource=workers,ItemTemplate=(DataTemplate)Surface.Resources["ParallelWorkerTemplate"]};
-            AutomationProperties.SetName(cards,"병렬 작업 세션");
-            tile.Children.Add(cards);
-        }
         if(fold.HeadEnd<fold.TailStart)
         {
             var toggle=new Button{Content="보고 전문 펼치기",Padding=new(6,2,6,2),FontSize=12};
@@ -337,11 +606,11 @@ public sealed partial class MainWindow
             tile.Children.Add(toggle);
         }
         if(line.Files!=null)foreach(var file in line.Files)tile.Children.Add(SmallButton(file.Name,()=>Preview(file,false)));
-        if(line.Assignment!=null)
-            tile.Children.Add(SmallButton(line.IsReviewReport?"검증 근거 열기":"위임 지시와 실행 기록",()=>
+        if(line.Assignment!=null || line.Workers is {Length:>0} || steering)
+            tile.Children.Add(SmallButton(line.Workers is {Length:>0} jobs?$"작업 상세 · {jobs.Length}개 세션":"위임 지시와 실행 기록",()=>
                 ShowDetail(line.IsReviewReport?1:0,request,line)));
         var logo=SpeakerLogo(line.Model,line.Author,line.Kind is "작업 보고" or "작업 실패");
-        var copyable=WithReportCopy(tile,line.Text);
+        var copyable=WithReportCopy(tile,publicText);
         if(logo==null)return new Border{Child=copyable,Padding=new(3,2,4,2)};
         var row=new Grid{ColumnSpacing=8,Padding=new(3,2,4,2)};
         row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -426,13 +695,25 @@ public sealed partial class MainWindow
             }
             return;
         }
-        var workers=messages.Where(m=>m.Assignment!=null || m.Kind=="작업 보고").ToList();
-        var selected=selectedWorker!=null && workers.Contains(selectedWorker)?selectedWorker:workers.LastOrDefault();
+        var selected=selectedWorker!=null && messages.Any(m=>ReferenceEquals(m,selectedWorker))?selectedWorker:
+            messages.LastOrDefault(m=>m.Assignment!=null || m.Kind=="작업 보고");
         if(selected!=null)
         {
             Details.Children.Add(Text(selected.Author+" · "+(selected.WorkerTitle??selected.Kind),15,true));
-            if(selected.Assignment!=null)Details.Children.Add(Fold("위임 지시",selected.Assignment,true));
-            Details.Children.Add(FoldReport("보고 전문",selected.Text,true));
+            var steering=selected.Kind is "진행 중 지시" or "지시 전달 보류" ? TranscriptPresentation.FormatSteering(selected) : null;
+            bool workerReport=TranscriptPresentation.IsWorkerReport(selected);
+            if(workerReport)
+            {
+                Details.Children.Add(FoldReport(selected.Kind=="작업 실패"?"실패 보고 전문":"보고 전문",selected.Text,true));
+                if(selected.Checks is {Length:>0})Details.Children.Add(SmallButton("검증 근거 열기",()=>ShowDetail(1,inspectedRequest,selected)));
+                foreach(var file in selected.Files??[])Details.Children.Add(SmallButton(file.Name,()=>Preview(file,false)));
+            }
+            if(steering?.WorkerPrompt is {} prompt)Details.Children.Add(Fold("작업자 지시",prompt,true));
+            else if(selected.Assignment!=null)Details.Children.Add(Fold("위임 지시",selected.Assignment,!workerReport));
+            if(selected.Workers is {Length:>0})
+                Details.Children.Add(new ItemsControl{ItemsSource=selected.Workers,ItemTemplate=(DataTemplate)Surface.Resources["ParallelWorkerTemplate"]});
+            if(steering!=null)Details.Children.Add(FoldReport("공개 요약",steering.Summary,true));
+            else if(!workerReport)Details.Children.Add(FoldReport("원문",selected.Text,true));
             if(selected.SessionId!=null)Details.Children.Add(Fold("세션 ID",selected.SessionId));
         }
         else if(messages.LastOrDefault() is {Kind:"직접 답변"})
@@ -441,18 +722,42 @@ public sealed partial class MainWindow
         Details.Children.Add(Text("실행 기록",13,true));
         foreach(var m in messages)
         {
-            if(workers.Contains(m))Details.Children.Add(SmallButton($"{m.Time:HH:mm}  {m.Author} · {m.WorkerTitle??m.Kind}",()=>ShowDetail(0,inspectedRequest,m)));
+            if(TranscriptPresentation.CanOpenInDetails(m))Details.Children.Add(SmallButton($"{m.Time:HH:mm}  {m.Author} · {m.WorkerTitle??m.Kind}",()=>ShowDetail(0,inspectedRequest,m)));
             else Details.Children.Add(Text($"{m.Time:HH:mm}  {m.Author} · {m.Kind}",12));
         }
     }
     private static Expander Fold(string label,string content,bool open=false)=>new(){
         Header=label,Content=Text(content,13),IsExpanded=open,HorizontalAlignment=HorizontalAlignment.Stretch,
         HorizontalContentAlignment=HorizontalAlignment.Stretch};
+    private async void OpenReportLink(Uri destination)
+    {
+        try
+        {
+            if(!destination.IsFile)
+            {
+                if(!await Windows.System.Launcher.LaunchUriAsync(destination))Notify("링크를 열 수 없습니다.");
+                return;
+            }
+            string path=destination.LocalPath;
+            if(Directory.Exists(path))
+            {
+                var folder=await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
+                if(!await Windows.System.Launcher.LaunchFolderAsync(folder))Notify("폴더를 열 수 없습니다.");
+                return;
+            }
+            var file=await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            var options=new Windows.System.FolderLauncherOptions();
+            options.ItemsToSelect.Add(file);
+            if(!await Windows.System.Launcher.LaunchFolderAsync(await file.GetParentAsync(),options))Notify("파일 위치를 열 수 없습니다.");
+        }
+        catch(Exception ex){Notify("링크를 열 수 없습니다. "+ex.Message);}
+    }
     private Expander FoldReport(string label,string source,bool open)
     {
-        var report=new ReportText(source);
-        var body=Text("",13);
-        report.Render(body,report.Plain.Length);
+        var report=new ReportText(source,current?.Project);
+        var body=new StackPanel{Spacing=8};
+        int length=report.Plain.Length;
+        report.Render(body,new(length,length,length),13,CodeBlockView,OpenReportLink);
         return new Expander{Header=label,Content=WithReportCopy(body,source),IsExpanded=open,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
     }
@@ -477,30 +782,51 @@ public sealed partial class MainWindow
             var fold=new Expander{Header=label,HorizontalAlignment=HorizontalAlignment.Stretch,
                 HorizontalContentAlignment=HorizontalAlignment.Stretch};
             AutomationProperties.SetName(fold,$"{file.Kind} {file.Path}{counts}");
-            fold.Expanding+=(_,_)=>{if(fold.Content==null)fold.Content=PatchView(file.Patch);};
+            fold.Expanding+=(_,_)=>{if(fold.Content==null)fold.Content=PatchView(file.Path,file.Patch,current?.Project);};
             Details.Children.Add(fold);
             if(ReferenceEquals(file,set.Files[0]))fold.IsExpanded=true;
         }
-        Details.Children.Add(Fold("비교 범위","첫 수정 직전과 마지막 수정 직후의 작업 폴더를 비교합니다. 같은 시간의 외부 편집도 포함될 수 있습니다. 512 KiB 이하 파일은 내용 해시로, 더 큰 파일은 크기와 수정 시각으로 비교합니다. 본문은 메모리 한도 안에서 보존합니다. 버전 관리 폴더, node_modules, Unity 캐시와 연결 경로는 제외합니다."));
+        if(!set.Files.Any(f=>f.Kind=="Git"))Details.Children.Add(Fold("비교 범위","첫 수정 직전과 마지막 수정 직후의 작업 폴더를 비교합니다. 같은 시간의 외부 편집도 포함될 수 있습니다. 512 KiB 이하 파일은 내용 해시로, 더 큰 파일은 크기와 수정 시각으로 비교합니다. 본문은 메모리 한도 안에서 보존합니다. 버전 관리 폴더, node_modules, Unity 캐시와 연결 경로는 제외합니다."));
     }
-    private FrameworkElement PatchView(string patch)
+    private sealed record DiffRow(string Text,int? Old,int? New)
     {
-        var panel=new StackPanel();
-        // Group neighboring lines of the same kind to avoid one WinUI control per line.
-        var group=new List<string>();char last='\0';
-        void Flush()
+        public override string ToString()=>New.HasValue?$"L{New}  {Text}":Old.HasValue?$"이전 L{Old}  {Text}":Text;
+    }
+    private FrameworkElement PatchView(string path,string patch,string? project,Action? close=null)
+    {
+        var rows=new List<DiffRow>();
+        int old=0,next=0;bool hunk=false;
+        foreach(var line in patch.ReplaceLineEndings("\n").Split('\n'))
         {
-            if(group.Count==0)return;
-            var block=Text(string.Join("\n",group),12);block.FontFamily=new FontFamily("Cascadia Mono, Consolas");
-            var wrap=new Border{Child=block,Padding=new(4,0,2,0)};
-            if(last=='+' || last=='-')wrap.Background=new SolidColorBrush(last=='+'?Color.FromArgb(48,39,165,96):Color.FromArgb(48,212,77,65));
-            panel.Children.Add(wrap);group.Clear();
+            if(line.StartsWith("@@ "))
+            {
+                var m=System.Text.RegularExpressions.Regex.Match(line,@"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@");
+                hunk=m.Success && int.TryParse(m.Groups[1].Value,out old) && int.TryParse(m.Groups[2].Value,out next);
+            }
+            int? before=null,after=null;
+            if(hunk && line.Length>0)
+            {
+                if(line[0] is '-' or ' ')before=old++;
+                if(line[0] is '+' or ' ')after=next++;
+            }
+            rows.Add(new(line,before,after));
         }
-        foreach(var line in patch.Replace("\r","").Split('\n'))
-        {
-            char kind=line.Length>0?line[0]:' ';
-            if(kind!=last)Flush();last=kind;group.Add(line);
-        }
-        Flush();return panel;
+        var list=new ListView{ItemsSource=rows,SelectionMode=ListViewSelectionMode.Extended,MaxHeight=360,FontFamily=new FontFamily("Cascadia Mono, Consolas"),FontSize=12};
+        list.ContainerContentChanging+=(_,e)=>{
+            if(e.InRecycleQueue || e.Item is not DiffRow row)return;
+            e.ItemContainer.Background=row.New.HasValue && !row.Old.HasValue?new SolidColorBrush(Color.FromArgb(48,39,165,96)):
+                row.Old.HasValue && !row.New.HasValue?new SolidColorBrush(Color.FromArgb(48,212,77,65)):null;
+        };
+        var panel=new StackPanel{Spacing=4};panel.Children.Add(list);
+        var attach=SmallButton("선택한 줄로 질문",()=>{
+            if(current==null || !StringComparer.OrdinalIgnoreCase.Equals(current.Project,project))return;
+            var selected=list.SelectedItems.Cast<DiffRow>().ToHashSet(ReferenceEqualityComparer.Instance);
+            var lines=rows.Where(r=>selected.Contains(r) && (r.New.HasValue || r.Old.HasValue));
+            Composer.Text=(Composer.Text.TrimEnd()+"\n\n"+path+"\n"+string.Join("\n",lines)+"\n").TrimStart();
+            close?.Invoke();DispatcherQueue.TryEnqueue(()=>{Composer.Focus(FocusState.Programmatic);Composer.SelectionStart=Composer.Text.Length;});
+        });
+        attach.IsEnabled=false;
+        list.SelectionChanged+=(_,_)=>attach.IsEnabled=current!=null && StringComparer.OrdinalIgnoreCase.Equals(current.Project,project) && list.SelectedItems.Cast<DiffRow>().Any(r=>r.Old.HasValue || r.New.HasValue);
+        panel.Children.Add(attach);return panel;
     }
 }

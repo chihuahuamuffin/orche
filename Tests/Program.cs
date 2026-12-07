@@ -2,6 +2,17 @@ using LocalWorkbench.Core;
 using System.Text;
 using System.Text.Json;
 
+if(args.FirstOrDefault()=="exec" && args.Contains("--ephemeral"))
+{
+    Console.InputEncoding=Console.OutputEncoding=new UTF8Encoding(false);
+    var prompt=await Console.In.ReadToEndAsync();
+    bool title=prompt.StartsWith("첫 사용자 요청");
+    if(Environment.GetEnvironmentVariable("ORCHE_TEST_STATE") is {} fixture)
+        File.AppendAllText(Path.Combine(fixture,title?"title.calls":"suggestion.calls"),"1\n");
+    Console.WriteLine(title?"대기열 소유권 확인":"검토 근거를 더 알려줘.");
+    return;
+}
+
 if(Path.GetFileName(Environment.CurrentDirectory)=="quota" &&
     args.FirstOrDefault() is "--help" or "usage" or "--print" or "app-server")
 {
@@ -16,6 +27,52 @@ if(args.FirstOrDefault() is "acp" or "exec")
     else await ParallelRuns.Provider(args);
     return;
 }
+
+if(args is ["--pm-links-fixture",var linkState,var project])
+{
+    using var db=new ConversationStore(linkState);
+    var investigation=new Conversation{Project=project,Title="팝업 미종료 원인 파악",Status="완료"};
+    var merge=new Conversation{Project=project,Title="KR 머지 범위 결정",Status="미해결"};
+    merge.Messages.Add(new("나","요청","서버 패킷 포함 여부를 결정해 주세요."));
+    var pm=new Conversation{Project=project,Title="프로젝트 PM",Board=new()};
+    pm.Board.Tasks.Add(new(){Id=investigation.Id,Title=investigation.Title,State=PmState.Paused});
+    investigation.Status="중지됨";
+    investigation.Messages.Add(new("나","요청","팝업 중단 지점을 확인합니다."));
+    pm.Board.Tasks.Add(new(){Id=merge.Id,Title=merge.Title,State=PmState.NeedsAttention});
+    var watch=pm.Board.Watch;
+    watch.Incidents[merge.Id]=new(merge.Id,"미해결","보고",0){Attention=true,Decision=string.Concat(Enumerable.Repeat("서버 패킷과 아트 스트림 포함 범위를 확인해 주세요. ",20))};
+    watch.Events=false;watch.ChecksPerDay=0;watch.Last=DateTimeOffset.Now;
+    watch.Report=$"'{investigation.Title}' 세션이 재개되었습니다. '{merge.Title}' 세션은 결정을 기다립니다.";
+    // Historic chat has no incident or structured reference. The latest board report uses the ID after a rename.
+    pm.Messages.Add(new("Gemini","PM 확인 필요",watch.Report));
+    watch.Report="머지 범위 결정이 필요합니다.";watch.ReportSessionIds=[merge.Id];
+    db.Save(investigation);db.Save(merge);db.Save(pm);return;
+}
+if(args is ["--pm-overdue-fixture",var state])
+{
+    using var db=new ConversationStore(state);
+    var pm=db.Load().Single(c=>c.Board!=null);
+    pm.Board!.Watch.Next=DateTimeOffset.Now.AddHours(-24);
+    db.Save(pm);
+    return;
+}
+if(args is ["--pm-report-fixture",var operation,var statePath])
+{
+    using var db=new ConversationStore(statePath);
+    var pm=db.Load().Single(c=>c.Board!=null);
+    var watch=pm.Board!.Watch;
+    if(operation=="due")
+    {
+        var item=watch.Reports.Single();
+        if(watch.Duties.Count!=0 || Math.Abs((item.Due-DateTimeOffset.Now).TotalMinutes-30)>1)throw new Exception("expected one report in 30 minutes");
+        watch.Reports[0]=item with {Due=DateTimeOffset.Now.AddMinutes(-1)};
+        watch.Events=false;watch.ChecksPerDay=0;watch.Next=null;db.Save(pm);
+    }
+    else if(watch.Reports.Count!=0 || pm.Messages.Count(m=>m.Kind=="일회성 진척 보고")!=1)throw new Exception("expected exactly one delivery");
+    return;
+}
+if(args is ["--pm-signatures"]){PmApprovalSignatureCases.Verify(Path.GetFullPath("."));return;}
+if(args is ["--completion-cases"]){await CompletionCases.Run([]);return;}
 
 void Check(bool condition,string name)
 {
@@ -83,10 +140,17 @@ try
     var history=store.Load().Single().Messages;
     Check(history[2].Model==carbon && history[3].Model==sol,"changing models preserves historical report attribution");
     ProjectReconnectCases.Verify(root);
+    PmApprovalSignatureCases.Verify(root);
     NotificationCases.Verify();
+    CoordinatorReplyCases.Verify();
+    TranscriptPresentationCases.Verify();
+    MessageIndexCases.Verify();
     await WorkspaceCases.VerifyScopedEdit(root);
     await WorkspaceCases.VerifyConcurrentEdits(root);
     await QuotaCases.Verify(root);
+    await CommitCases.Verify(root);
+    HandoffCases.Verify(root);
+    await LeaderCases.Verify(root);
     await ParallelRuns.Verify(root);
     await CompletionCases.Run([]);
     await WorkspaceCases.Verify(root);

@@ -26,7 +26,7 @@ internal static class RoutingCases
     }
 
     internal static bool Mixed => Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO") is
-        "auto-route" or "pinned-route" or "provider-route" or "freeform-route" or "retired-rule" or "correct-all" or "no-ultra";
+        "model-route" or "auto-route" or "pinned-route" or "provider-route" or "freeform-route" or "retired-rule" or "correct-all" or "no-ultra";
 
     internal static string[] Levels()
     {
@@ -42,7 +42,7 @@ internal static class RoutingCases
         var scenario = Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO");
         string? expected = scenario switch
         {
-            "auto-route" or "freeform-route" => task switch {"alpha"=>"low","beta"=>"ultra","gamma"=>"xhigh",_=>throw new Exception(task)},
+            "model-route" or "auto-route" or "freeform-route" => task switch {"alpha"=>"low","beta"=>"ultra","gamma"=>"xhigh",_=>throw new Exception(task)},
             "retired-rule" => task switch {"alpha"=>"low","beta"=>"medium","gamma"=>"xhigh",_=>throw new Exception(task)},
             "correct-all" => "low",
             "single-hard" => "xhigh",

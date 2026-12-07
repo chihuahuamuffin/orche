@@ -10,6 +10,8 @@ public sealed record EffortChoice(string Id,string Name)
 
 public sealed record ModelChoice(string Id,string Name,EffortChoice? Effort=null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Provider => Id.StartsWith("codex:",StringComparison.Ordinal)?"Codex":Id.StartsWith("api:",StringComparison.Ordinal)?"OpenAI API":"Antigravity";
     public static ModelChoice DefaultCoordinator { get; }=new("gemini-4-neon","Gemini 4 Neon");
     public static ModelChoice DefaultWorker { get; }=new("gpt-6.2-astra","GPT-6.2 Astra");
     [System.Text.Json.Serialization.JsonIgnore]
@@ -19,11 +21,38 @@ public sealed record ModelChoice(string Id,string Name,EffortChoice? Effort=null
 
 public sealed record ModelList(IReadOnlyList<ModelChoice> Choices,string? Note=null)
 {
+    public const string AutoWorkerId = "orche:auto-worker";
+
+    public ModelChoice[] AutoCandidates => Choices.Where(m => m.Id is "gpt-6.2-astra" or "gpt-6.2-sol").ToArray();
+
+    public ModelChoice? AutoWorker => AutoCandidates is {Length: > 0} candidates
+        ? new(AutoWorkerId, "자동 (" + string.Join(", ", candidates.OrderBy(m => m.Id)
+            .Select(m => m.Id == "gpt-6.2-astra" ? "6.2 Astra" : "6.2 Sol")) + ")") : null;
+
+    public EffortChoice[]? EffortsFor(string id) => id == AutoWorkerId
+        ? AutoCandidates.SelectMany(m => Levels.GetValueOrDefault(m.Id) ?? []).DistinctBy(e => e.Id).ToArray()
+        : Levels.GetValueOrDefault(id);
+
     public Dictionary<string,EffortChoice[]> Levels { get; }=new(StringComparer.Ordinal);
 }
 
 public static class ModelCatalog
 {
+    public static ModelList Leaders(ModelList antigravity,ModelList codex)
+    {
+        var choices=antigravity.Choices.ToList();
+        var result=new ModelList(choices,antigravity.Note);
+        foreach(var (id,levels) in antigravity.Levels)result.Levels[id]=levels;
+        foreach(var model in codex.Choices)
+        {
+            var id="codex:"+model.Id;
+            choices.Add(new(id,"Codex · "+model.Name));
+            if(codex.Levels.TryGetValue(model.Id,out var levels))result.Levels[id]=levels;
+        }
+        foreach(var (id,name) in new[]{("chat-latest","ChatGPT Instant"),("gpt-6.2-astra","GPT-6.2 Astra"),("gpt-6.2-sol","GPT-6.2 Sol")})
+            choices.Add(new("api:"+id,"API · "+name));
+        return result;
+    }
     public static async Task<ModelList> Load(bool coordinator,string stateDirectory,CancellationToken ct)
     {
         string cwd=Path.Combine(stateDirectory,"model-catalog");

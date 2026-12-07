@@ -14,6 +14,8 @@ public static class ResultNotification
         if(subject.Length==0)subject="작업 요청";
 
         var outcome=chat.Messages.Last();
+        if(outcome.Kind=="일회성 진척 보고")return (Clip(outcome.Text.Split('\n')[0],63),Clip(OneLine(string.Join(" ",outcome.Text.Split('\n').Skip(1))),220));
+        if(outcome.Kind=="PM 확인 필요")return (Clip(chat.Title+" · 확인 필요",63),Clip(OneLine(plainText),220));
         var sentences=Sentences(prose??plainText);
         string visibleText=OneLine(plainText);
         // Only display a model-selected excerpt if it occurs in the actual reply.

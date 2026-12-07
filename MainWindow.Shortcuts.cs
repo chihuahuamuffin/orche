@@ -32,6 +32,8 @@ public sealed partial class MainWindow
         if (!ready || closing || composingText || e.Handled) return;
         var key = e.OriginalKey;
         bool ctrl = KeyDown(VirtualKey.Control);
+        if (!ctrl && key==VirtualKey.F2 && current!=null && !KeyDown(VirtualKey.Menu) && !KeyDown(VirtualKey.Shift))
+        {e.Handled=true;_=RenameChat(current);return;}
         if (!ctrl && key != VirtualKey.F6) return;
         var focus = FocusManager.GetFocusedElement(Surface.XamlRoot) as DependencyObject ?? e.OriginalSource as DependencyObject;
         if (!Inside(focus, Surface)) return;
@@ -43,6 +45,7 @@ public sealed partial class MainWindow
             (false, _, false, VirtualKey.F6) => () => CycleFocus(focus, shift),
             (true, false, false, VirtualKey.N) when current != null => () => OpenDraft(current.Project),
             (true, false, false, VirtualKey.B) => ToggleSidebar,
+            (true, false, false, VirtualKey.F) when current!=null => ()=>FindInChat(),
             (true, false, false, VirtualKey.K) => FocusSearch,
             (true, false, false, VirtualKey.D) when DetailsButton.IsEnabled => ToggleChanges,
             (true, false, true, VirtualKey.B) when DetailsButton.IsEnabled => ToggleDetails,

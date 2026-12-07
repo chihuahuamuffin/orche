@@ -9,11 +9,14 @@ internal static class MockAppServer
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
         string thread = Guid.NewGuid().ToString("N"), turn = Guid.NewGuid().ToString("N");
+        string? assignedModel=null;
         string? reviewProject=null,reviewOutput=null;
         void Emit(object obj) => Console.WriteLine(JsonSerializer.Serialize(obj));
         void Event(string method, object data) => Emit(new { method, @params = data });
         void Item(string method, object item) => Event(method, new { threadId = thread, turnId = turn, item });
         var steer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var permission=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repeatedPermission=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Work(JsonArray input)
         {
             try
@@ -22,11 +25,64 @@ internal static class MockAppServer
                 string prompt = (string)input[0]!["text"]!;
                 string? mode = Environment.GetEnvironmentVariable("ORCHE_STEER_TEST");
                 string answer = "";
-                if (mode != null)
+                if(prompt.StartsWith("fixture-patch-"))
+                {
+                    const string itemId="exec-patch";
+                    var item=new {type="fileChange",id=itemId,changes=new[]{
+                        new {path="A.cs",kind=new {type="update"},diff="@@ -1 +1 @@\n-old\n+new"},
+                        new {path="B.cs",kind=new {type="delete"},diff="-old"}
+                    }};
+                    if(prompt=="fixture-patch-updated")
+                    {
+                        Item("item/started",new {type="fileChange",id=itemId,changes=Array.Empty<object>()});
+                        Event("item/fileChange/patchUpdated",new {threadId=thread,turnId=turn,itemId,changes=item.changes});
+                    }
+                    else Item("item/started",item);
+                    if(prompt=="fixture-patch-completed")Item("item/completed",item);
+                    Emit(new {id="approve",method="item/fileChange/requestApproval",@params=new {
+                        threadId=prompt=="fixture-patch-wrong-thread"?"other":thread,turnId=prompt=="fixture-patch-wrong-turn"?"other":turn,
+                        itemId=prompt=="fixture-patch-wrong-item"?"other":itemId,reason="command failed; retry without sandbox?"}});
+                    if(prompt=="fixture-patch-changed-during-review")
+                    {
+                        Event("item/fileChange/patchUpdated",new {threadId=thread,turnId=turn,itemId,changes=new[]{
+                            new {path="out-of-scope.cs",kind=new {type="delete"},diff="-removed"}}});
+                        Item("item/completed",new {type="agentMessage",phase="commentary",text="patch changed"});
+                    }
+                    answer=await permission.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                else if(prompt.StartsWith("fixture-approval-"))
+                {
+                    Emit(new {id="approve",method="item/commandExecution/requestApproval",@params=new {threadId=thread,turnId=turn,command=Environment.GetEnvironmentVariable("ORCHE_COMBINED_P4")=="1" ? $"p4 -p example:1666 -u tester -c project where Assets/{thread}.cs" : prompt.StartsWith("fixture-approval-different")?"git diff":"git status"}});
+                    answer=await permission.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    if(prompt.StartsWith("fixture-approval-allow") && answer=="accept" && Environment.GetEnvironmentVariable("ORCHE_TEST_STATE") is {} receiptDirectory)
+                        File.WriteAllText(Path.Combine(receiptDirectory,thread+".approval-receipt"),answer);
+                    if(prompt.StartsWith("fixture-approval-deny"))
+                    {
+                        answer+=" "+await steer.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                        if(Environment.GetEnvironmentVariable("ORCHE_TEST_STATE") is {} root && File.Exists(Path.Combine(root,"prefer-alternative")))
+                        {
+                            if(!answer.StartsWith("decline") || !answer.Contains("USE_LOCAL_OUTPUT"))throw new Exception("PM did not decline and steer");
+                            Emit(new {id="approve-again",method="item/commandExecution/requestApproval",@params=new {threadId=thread,turnId=turn,command="git status"}});
+                            if(await repeatedPermission.Task.WaitAsync(TimeSpan.FromSeconds(25))!="decline")throw new Exception("Repeated redirect was approved");
+                        }
+                    }
+                }
+                else if(Path.GetFileName(Path.GetDirectoryName(Environment.CurrentDirectory))=="coordinator")
+                {
+                    if(assignedModel!="gpt-6.2-sol")throw new Exception("Wrong leader model");
+                    answer=prompt.Contains("remember-blue")?"Codex received handoff":"Codex resumed";
+                }
+                else if (mode != null)
                 {
                     string root = Environment.GetEnvironmentVariable("ORCHE_TEST_STATE")!;
                     string job = prompt.Split('\n')[0].Trim();
-                    if (job == "primary")
+                    if(job=="hold-original")
+                    {
+                        while(!File.Exists(Path.Combine(root,"release")))await Task.Delay(15);
+                        answer="original done";
+                    }
+                    else if(job=="check-goal") answer="독립 검토 결과";
+                    else if (job == "primary")
                     {
                         File.WriteAllText(Path.Combine(root, "ready"), "ok");
                         Item("item/started", new { type = "commandExecution" });
@@ -55,6 +111,31 @@ internal static class MockAppServer
                     else if (job == "verify") answer = File.ReadAllText("result.txt").Contains("CACHE_KEY") ?
                         """{"report":"verified","checks":[{"criterion":"cache","status":"pass","evidence":"read final file"}]}""" : throw new Exception("no finding in file");
                     else throw new Exception(job);
+                }
+                else if (prompt.StartsWith("receipt-review", StringComparison.Ordinal))
+                {
+                    string cwd = new Uri(reviewProject ?? Environment.CurrentDirectory).AbsoluteUri;
+                    void Complete(object command, object? exitCode, object directory) =>
+                        Item("item/completed", new { type = "commandExecution", command, exitCode, cwd = directory });
+                    foreach (object invalid in new object[] { new { bad = true }, new[] { "invalid" } })
+                    {
+                        Item("item/completed", new { type = invalid });
+                        Item("item/completed", new { type = "agentMessage", phase = invalid, text = "invalid phase" });
+                        Item("item/completed", new { type = "agentMessage", phase = "final_answer", text = invalid });
+                        Item("item/completed", new { type = "agentMessage", phase = "commentary", text = invalid });
+                        Complete("git", invalid, cwd);
+                    }
+                    Complete(new[] { "git" }, 0, cwd);
+                    Complete(new { bad = true }, 0, cwd);
+                    Complete("git", "0", cwd);
+                    Item("item/completed", new { type = "commandExecution", command = "git", cwd });
+                    Complete("git", 0, new { bad = true });
+                    foreach (var (method, rust) in new[] { (CompletionCases.BuildWinui, true), (CompletionCases.TestCore, false) })
+                    {
+                        string payload = Environment.GetEnvironmentVariable("ORCHE_REVIEW_CASE") == "receipt-mismatch" ? "other" : method;
+                        Complete("pwsh.exe -NoProfile -Command " + CompletionCases.ShellQuote(payload, rust), 0, cwd);
+                    }
+                    answer = """{"report":"checked both","checks":[{"criterion":"build-winui","status":"pass","evidence":"raw build"},{"criterion":"test-core","status":"pass","evidence":"raw tests"}]}""";
                 }
                 else
                 {
@@ -103,16 +184,25 @@ internal static class MockAppServer
         {
             var r = JsonNode.Parse(line)!;
             if (r["id"] == null) continue;
+            if(r["id"]!.ToString()=="approve-again"){repeatedPermission.TrySetResult(r["result"]?["decision"]?.ToString()??"");continue;}
+            if(r["id"]!.ToString()=="approve"){permission.TrySetResult(r["result"]?["decision"]?.ToString()??"");continue;}
             int id = (int)r["id"]!;
             void Result(object data) => Emit(new { id, result = data });
             switch ((string?)r["method"])
             {
                 case "initialize": Result(new { userAgent = "test" }); break;
+                case "model/list" when Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO")=="model-route":
+                    Result(new {data=new[]{"gpt-6.2-astra","gpt-6.2-sol"}.Select(model=>new {model,
+                        supportedReasoningEfforts=RoutingCases.Levels().Select(reasoningEffort=>new {reasoningEffort})})});
+                    break;
                 case "model/list":
                     Result(new {data=new[]{new {model="gpt-6.2-astra", displayName="GPT-6.2 Astra",
                         supportedReasoningEfforts=RoutingCases.Levels().Select(reasoningEffort=>new {reasoningEffort})}}});
                     break;
+                case "thread/resume":
+                    thread=(string)r["params"]!["threadId"]!;goto case "thread/start";
                 case "thread/start":
+                    assignedModel=(string?)r["params"]?["model"];
                     if(r["params"]?["config"]?["shell_environment_policy.set"] is JsonObject env)
                     {
                         reviewProject=(string?)env["ORCHE_VERIFY_PROJECT"];
@@ -124,6 +214,9 @@ internal static class MockAppServer
                 case "turn/start":
                     var parameters=r["params"]!.AsObject();
                     RoutingCases.AssertTurn(parameters);
+                    if(Environment.GetEnvironmentVariable("ORCHE_TEST_SCENARIO")=="model-route" &&
+                       assignedModel!=(((string)parameters["input"]![0]!["text"]!).Split('\n')[0]=="alpha"?"gpt-6.2-sol":"gpt-6.2-astra"))
+                        throw new InvalidOperationException("Unexpected model on worker thread");
                     Result(new { turn = new { id = turn, status = "inProgress" } });
                     _ = Work(r["params"]!["input"]!.AsArray()); break;
                 case "turn/steer":

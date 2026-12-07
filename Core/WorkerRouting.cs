@@ -15,7 +15,11 @@ internal sealed class WorkerRouting(ModelChoice worker, bool providerDefault, Mo
         @"(?<level>extra[ -]?high|xhigh|울트라|엑스트라\s*하이|미디[엄움]|하이|로우|맥스|기본값|자동|ultra|max|high|medium|low|minimal|default|auto)" +
         @"(?:(?:으?로|에서)\s*)?(?:(?:진행|설정|지정|실행|처리)?\s*(?:해\s*(?:줘|주세요)?|하세요|한다))?)(?=\s*(?:$|[,.;!。\n]))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private readonly EffortChoice[]? levels = catalog.Levels.GetValueOrDefault(worker.Id);
+    private readonly EffortChoice[]? levels = catalog.EffortsFor(worker.Id);
+    public string ModelInstructions => worker.Id != ModelList.AutoWorkerId ? "" :
+        "\n모델 자동 선택: 단일 위임과 별도 검토에는 model, 병렬은 각 tasks 항목에 model을 넣으세요. 사용자 지정이 우선입니다. " +
+        "단순 조회·범위가 명확한 구현은 Sol, 복잡한 설계·검증은 Astra를 우선 고려하세요. 지정 강도를 지원하는 후보에서 고르세요. 후보와 지원 강도: " +
+        string.Join("; ", catalog.AutoCandidates.Select(m => m.Id + " (" + string.Join(", ",catalog.EffortsFor(m.Id)?.Select(e=>e.Id) ?? []) + ")"));
     private static readonly Regex EffortHint = new(
         @"effort|reasoning|thinking|\b(?:low|medium|high|xhigh|ultra|max|minimal|default|auto)\b|추론|강도|깊[이게]|최고|최대|최저|높[게은여]|낮[게은춰]|로우|미디[엄움]|하이|맥스|울트라|기본값|자동",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -24,7 +28,7 @@ internal sealed class WorkerRouting(ModelChoice worker, bool providerDefault, Mo
         : levels == null ? "목록 확인 불가" : "default (모델에 조절 가능한 강도 없음)";
 
     // Only a user's own words can establish an override. Worker reports and planner proposals never enter this prompt.
-    public async Task<WorkerEffortRule[]> ReadInstructions(string text, bool plannerDetectedInstruction, NeonClient leader, CancellationToken ct)
+    public async Task<WorkerEffortRule[]> ReadInstructions(string text, bool plannerDetectedInstruction, ICoordinator leader, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text)) return [];
         var explicitRules = new List<(int Index, WorkerEffortRule Rule)>();
@@ -96,8 +100,19 @@ internal sealed class WorkerRouting(ModelChoice worker, bool providerDefault, Mo
         var fixedLevel = (rule ?? rest)?.Effort ?? worker.Effort?.Id ?? (providerDefault ? "default" : null);
         bool automatic = fixedLevel == null || fixedLevel == "auto";
         var id = automatic ? job.PlannedEffort : fixedLevel;
+        var assigned = worker;
+        if (worker.Id == ModelList.AutoWorkerId)
+        {
+            var candidates = catalog.AutoCandidates;
+            if (candidates.Length == 0) throw new InvalidDataException("자동 선택에 사용할 Astra 또는 Sol 모델을 찾을 수 없습니다. " + catalog.Note);
+            var match = candidates.FirstOrDefault(m => m.Id.Equals(job.PlannedModel,StringComparison.OrdinalIgnoreCase));
+            if (match == null && candidates.Length == 1 && string.IsNullOrEmpty(job.PlannedModel)) match = candidates[0];
+            if (match == null) return $"{job.Title}의 model을 후보에서 선택하세요. {ModelInstructions}";
+            assigned = match;
+        }
+        var levels = catalog.EffortsFor(assigned.Id);
         if (levels == null && !(id == "default" && !automatic))
-            throw new InvalidDataException($"{worker.Name}의 지원 추론 강도를 확인할 수 없습니다. {catalog.Note}");
+            throw new InvalidDataException($"{assigned.Name}의 지원 추론 강도를 확인할 수 없습니다. {catalog.Note}");
         EffortChoice? selected = null;
         bool useDefault = automatic
             ? levels is { Length: 0 } && (string.IsNullOrEmpty(id) || id == "default")
@@ -107,11 +122,11 @@ internal sealed class WorkerRouting(ModelChoice worker, bool providerDefault, Mo
             selected = levels?.FirstOrDefault(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
             if (selected == null)
             {
-                if (automatic) return $"{job.Title}의 effort를 지원 목록에서 선택하세요. 가능한 값: {Options}.";
-                throw new InvalidDataException($"{job.Title}에 지정한 추론 강도 '{id}'를 {worker.Name}에서 사용할 수 없습니다. 지원 목록: {Options}.");
+                if (automatic || worker.Id == ModelList.AutoWorkerId && catalog.AutoCandidates.Any(m => catalog.EffortsFor(m.Id)?.Any(e=>e.Id==id)==true)) return $"{job.Title}에 적용할 모델과 강도를 다시 선택하세요. {assigned.Name}의 지원 강도: {string.Join(", ",levels?.Select(e=>e.Id) ?? [])}. 지정 강도: {fixedLevel}.";
+                throw new InvalidDataException($"{job.Title}에 지정한 추론 강도 '{id}'를 {assigned.Name}에서 사용할 수 없습니다. 지원 목록: {Options}.");
             }
         }
-        job.AssignedModel = worker with { Effort = selected };
+        job.AssignedModel = assigned with { Effort = selected };
         return null;
     }
 }

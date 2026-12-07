@@ -44,8 +44,47 @@ internal static class QuotaCases
             await Console.Out.FlushAsync();
         }
     }
+    private static void VerifyToolTip()
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 12, 15, 0, TimeSpan.Zero);
+        (TimeSpan Remaining, string Suffix)[] cases =
+        [
+            (new TimeSpan(3, 2, 59, 59), " (3일 2시간 후)"),
+            (TimeSpan.FromDays(3), " (3일 후)"),
+            (new TimeSpan(23, 59, 59), " (23시간 59분 후)"),
+            (new TimeSpan(5, 30, 59), " (5시간 30분 후)"),
+            (TimeSpan.FromHours(5), " (5시간 후)"),
+            (TimeSpan.FromMinutes(42), " (42분 후)"),
+            (TimeSpan.FromMinutes(1), " (1분 후)"),
+            (TimeSpan.FromSeconds(59), " (1분 미만)"),
+            (TimeSpan.Zero, ""), (TimeSpan.FromSeconds(-1), "")
+        ];
+        foreach (var (remaining, suffix) in cases)
+        {
+            var reset = now + remaining;
+            var group = new QuotaGroup("Gemini", [new("weekly", 67, reset), new("5h", 60, reset)]);
+            var detail = new QuotaDetail("Gemini", group, now, null, false);
+            string date = $"{reset.ToLocalTime():MM.dd HH:mm}";
+            string expected = $"Gemini 잔여량\n5시간 60% · {date} 초기화\n주간 67% · {date} 초기화{suffix}\n마지막 조회 {now.ToLocalTime():MM.dd HH:mm}";
+            var row = new QuotaRowDetail(detail, now);
+            string accessibleName = row.Detail;
+            row.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(row.Detail)) accessibleName = row.Detail;
+            };
+            string actual = row.Detail;
+            if (actual != expected) throw new Exception($"Expected [{expected}], got [{actual}]");
+            string body = row.RefreshDetail(reset);
+            if (body != accessibleName || body != row.Detail ||
+                remaining > TimeSpan.Zero && body != expected.Replace(suffix, ""))
+                throw new Exception("Reopening the same quota detail kept an expired countdown");
+        }
+        Console.WriteLine("PASS weekly quota tooltip, countdown boundaries and reopen time");
+    }
+
     internal static async Task Verify(string root)
     {
+        VerifyToolTip();
         string dir=Directory.CreateDirectory(Path.Combine(root,"quota-fixture")).FullName;
         string[] keys=["ORCHE_QUOTA_FIXTURE","NEON_WORKBENCH_AGY","NEON_WORKBENCH_CODEX"];
         var previous=keys.Select(Environment.GetEnvironmentVariable).ToArray();
@@ -83,6 +122,41 @@ internal static class QuotaCases
                 extra.ForModel(QuotaProvider.Codex,"other-model")?.Windows.Single().RemainingPercent!=16)
                 throw new Exception("Model-specific spend cap was confused with default account quota");
             Console.WriteLine("PASS quota commands, account windows, model groups, missing values and cached snapshots");
+
+            var geminiGroup = cached.ForModel(QuotaProvider.Antigravity, "gemini-4-neon");
+            if (!QuotaFormatting.DisplayLines(geminiGroup).SequenceEqual(["5시간 93%", "주간 94%"]) ||
+                QuotaFormatting.MinRemainingPercent(geminiGroup) != 93)
+                throw new Exception("Wrong Gemini window order or gauge value");
+
+            var both = AccountQuota.ParseCodex(JsonNode.Parse("""
+                {"rateLimitsByLimitId":{"codex":{"primary":{"windowDurationMins":10080,"usedPercent":84},
+                "secondary":{"windowDurationMins":300,"usedPercent":7}}}}
+                """)).Groups.Single();
+            if (both.Name != "codex" || !QuotaFormatting.DisplayLines(both).SequenceEqual(["5시간 93%", "주간 16%"]) ||
+                QuotaFormatting.MinRemainingPercent(both) != 16)
+                throw new Exception("Wrong Codex windows or gauge value for a shared limit group");
+            if (!QuotaFormatting.DisplayLines(codex.Groups.Single()).SequenceEqual(["주간 16%"]))
+                throw new Exception("Weekly-only Codex group should have exactly one line");
+
+            var cap = extra.ForModel(QuotaProvider.Codex, "example-model");
+            if (!QuotaFormatting.DisplayLines(cap).SequenceEqual(["개인 지출 한도 70%"]) ||
+                QuotaFormatting.MinRemainingPercent(cap) != 70)
+                throw new Exception("Wrong individual spending limit display");
+
+            QuotaGroup mixed = new("mixed", [new("weekly", 100, null), new("secondary", 99.5, null),
+                new("48h", 12.6, null), new("daily", 0.5, null), new("primary", 0, null), new("5h", 1, null)]);
+            if (!QuotaFormatting.DisplayLines(mixed).SequenceEqual(["5시간 1%", "추가 >99%", "48h 13%",
+                "일간 <1%", "기본 0%", "주간 100%"]))
+                throw new Exception("Wrong period label, percentage rounding or stable window order");
+            if (QuotaFormatting.PercentLabel(-1) != "0%" || QuotaFormatting.PercentLabel(101) != "100%" ||
+                QuotaFormatting.PercentLabel(99) != "99%")
+                throw new Exception("Wrong quota percentage at a display boundary");
+
+            foreach (var missing in new QuotaGroup?[] { null, new("empty", []) })
+                if (!QuotaFormatting.DisplayLines(missing).SequenceEqual(["—"]) ||
+                    QuotaFormatting.MinRemainingPercent(missing) != null)
+                    throw new Exception("Missing quota should show a dash and have no gauge value");
+            Console.WriteLine("PASS quota period labels, display order, percentage boundaries and gauge values");
         }
         finally { for(int i=0;i<keys.Length;i++)Environment.SetEnvironmentVariable(keys[i],previous[i]); }
     }

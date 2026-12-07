@@ -4,6 +4,8 @@
     <ResourceDictionary x:Key="Light">
       <SolidColorBrush x:Key="StudioCanvas" Color="#F9F7FD"/>
       <SolidColorBrush x:Key="StudioRail" Color="#F0ECF7"/>
+      <SolidColorBrush x:Key="QuotaGaugeTrack" Color="#D6CBE8"/>
+      <SolidColorBrush x:Key="QuotaGaugeFill" Color="#6031A9"/>
       <SolidColorBrush x:Key="StudioRaised" Color="#FFFFFF"/>
       <SolidColorBrush x:Key="StudioBubble" Color="#EEE6FA"/>
       <SolidColorBrush x:Key="StudioLine" Color="#D9D0E5"/>
@@ -32,6 +34,8 @@
     <ResourceDictionary x:Key="Default">
       <SolidColorBrush x:Key="StudioCanvas" Color="#1B1821"/>
       <SolidColorBrush x:Key="StudioRail" Color="#16131C"/>
+      <SolidColorBrush x:Key="QuotaGaugeTrack" Color="#3A3348"/>
+      <SolidColorBrush x:Key="QuotaGaugeFill" Color="#C49BFF"/>
       <SolidColorBrush x:Key="StudioRaised" Color="#25212D"/>
       <SolidColorBrush x:Key="StudioBubble" Color="#31273D"/>
       <SolidColorBrush x:Key="StudioLine" Color="#42394E"/>
@@ -60,6 +64,8 @@
     <ResourceDictionary x:Key="HighContrast">
       <SolidColorBrush x:Key="StudioCanvas" Color="{ThemeResource SystemColorWindowColor}"/>
       <SolidColorBrush x:Key="StudioRail" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="QuotaGaugeTrack" Color="{ThemeResource SystemColorGrayTextColor}" Opacity="0.74"/>
+      <SolidColorBrush x:Key="QuotaGaugeFill" Color="{ThemeResource SystemColorWindowTextColor}"/>
       <SolidColorBrush x:Key="StudioRaised" Color="{ThemeResource SystemColorWindowColor}"/>
       <SolidColorBrush x:Key="StudioBubble" Color="{ThemeResource SystemColorWindowColor}"/>
       <SolidColorBrush x:Key="StudioLine" Color="{ThemeResource SystemColorWindowTextColor}"/>

@@ -44,6 +44,7 @@ public sealed partial class ModelPickerDialog : ContentDialog
             try
             {
                 var choices=catalog.Choices.Count>0?catalog.Choices:[draftModel];
+                if(isWorker && catalog.AutoWorker is {} autoModel)choices=[autoModel,..choices];
                 model.PlaceholderText=$"이전 선택 {draftModel.Name} · 새 모델 선택";
                 model.ItemsSource=choices;
                 model.SelectedItem=choices.FirstOrDefault(item=>item.Id==draftModel.Id);
@@ -56,7 +57,7 @@ public sealed partial class ModelPickerDialog : ContentDialog
             var previous=draftLevels.GetValueOrDefault(draftModel.Id);
             var selected=model.SelectedItem as ModelChoice;
             EffortChoice[]? levels=null;
-            if(selected!=null)Catalog?.Levels.TryGetValue(selected.Id,out levels);
+            if(selected!=null)levels=Catalog?.EffortsFor(selected.Id);
             var choices=new List<EffortChoice>{providerDefault};
             if(isWorker)choices.Insert(0,automatic);
             if(levels!=null)choices.AddRange(levels);
@@ -71,9 +72,10 @@ public sealed partial class ModelPickerDialog : ContentDialog
 
     private readonly RolePicker coordinator,worker;
     private readonly string directory;
+    private readonly ModelChoice originalLeader;
     private readonly CancellationTokenSource lifetime=new();
     private bool loading;
-    public ModelList? CoordinatorCatalog=>coordinator.Catalog;
+    public ModelList? CoordinatorCatalog { get; private set; }
     public ModelList? WorkerCatalog=>worker.Catalog;
     public ModelChoice? SelectedCoordinator=>coordinator.Selection;
     public ModelChoice? SelectedWorker=>worker.Selection;
@@ -82,7 +84,7 @@ public sealed partial class ModelPickerDialog : ContentDialog
     public ModelPickerDialog(XamlRoot root,Conversation chat,string directory,ModelList? previousCoordinator,ModelList? previousWorker)
     {
         InitializeComponent();
-        XamlRoot=root;this.directory=directory;
+        XamlRoot=root;this.directory=directory;originalLeader=chat.Coordinator;
         Panel.Width=Math.Clamp(root.Size.Width-88,225,364);
         coordinator=new(CoordinatorPicker,CoordinatorEffort,chat.Coordinator,UpdateApply);
         worker=new(WorkerPicker,WorkerEffort,chat.Worker,UpdateApply,isWorker:true,useProviderDefault:chat.UseProviderWorkerDefault);
@@ -90,7 +92,13 @@ public sealed partial class ModelPickerDialog : ContentDialog
         Closing+=(_,_)=>lifetime.Cancel();
         Closed+=(_,_)=>lifetime.Dispose();
     }
-    private void UpdateApply()=>IsPrimaryButtonEnabled=!loading && coordinator.Selection!=null && worker.Selection!=null;
+    private void UpdateApply()
+    {
+        bool api=coordinator?.Selection?.Provider=="OpenAI API";
+        ApiKey.Visibility=api?Visibility.Visible:Visibility.Collapsed;
+        IsPrimaryButtonEnabled=!loading && coordinator?.Selection!=null && worker?.Selection!=null;
+    }
+    internal string? NewApiKey=>SelectedCoordinator?.Provider=="OpenAI API" && !string.IsNullOrWhiteSpace(ApiKey.Password)?ApiKey.Password.Trim():null;
     private async void RefreshClicked(object sender,RoutedEventArgs e)=>await Load(null,null);
     private async Task Load(ModelList? cachedCoordinator,ModelList? cachedWorker)
     {
@@ -108,7 +116,11 @@ public sealed partial class ModelPickerDialog : ContentDialog
             var a=Get(true,cachedCoordinator);var b=Get(false,cachedWorker);
             await Task.WhenAll(a,b);
             if(token.IsCancellationRequested)return;
-            coordinator.Fill(await a);worker.Fill(await b);
+            CoordinatorCatalog=await a;
+            var antigravity=CoordinatorCatalog;
+            if(antigravity.Choices.Count==0 && originalLeader.Provider=="Antigravity")
+                antigravity=antigravity with { Choices=[originalLeader] };
+            coordinator.Fill(ModelCatalog.Leaders(antigravity,await b));worker.Fill(await b);
             CatalogStatus.Text=string.Join("\n",new[]{coordinator.Catalog?.Note is string c?"Antigravity · "+c:null,
                 worker.Catalog?.Note is string w?"Codex · "+w:null}.OfType<string>());
         }

@@ -6,7 +6,8 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LocalWorkbench;
 
-public sealed record QuotaRow(DataTemplate Logo,string Label,double Value,string Detail,Visibility LabelVisibility,string Marker)
+public sealed record QuotaRow(DataTemplate Logo,string Label,string Periods,double Value,QuotaDetail Source,Visibility LabelVisibility,string Marker)
+    : QuotaRowDetail(Source, DateTimeOffset.Now)
 {
     public Visibility MarkerVisibility=>Marker.Length==0?Visibility.Collapsed:Visibility.Visible;
 }
@@ -100,34 +101,21 @@ public sealed partial class MainWindow
         }
         DrawQuota();
     }
-    private static string Percent(double value)=>value switch
-    {
-        >0 and <1=>"<1%", >99 and <100=>">99%", _=>$"{value:0}%"
-    };
-    private static string Period(string period)=>period switch
-    {
-        "5h"=>"5시간","weekly"=>"주간","daily"=>"일간","primary"=>"기본","secondary"=>"추가","individual"=>"개인 지출 한도",_=>period
-    };
     private QuotaRow QuotaDisplay(QuotaProvider provider,string model,string label)
     {
         var snapshot=quotaSnapshots.GetValueOrDefault(provider);
         var group=snapshot?.ForModel(provider,model);
         string? error=quotaErrors.GetValueOrDefault(provider);
-        var windows=group?.Windows.OrderBy(w=>w.Period=="weekly"?1:0).ToArray()??[];
-        double? remaining=windows.Length==0?null:windows.Min(w=>w.RemainingPercent);
-        string summary=remaining.HasValue?Percent(remaining.Value):"—";
-        var detail=new List<string>{label+" 잔여량"};
-        if(error!=null)detail.Add(error);
-        if(windows.Length==0)detail.Add(snapshot==null?(quotaRequest==null?"조회된 잔여량이 없습니다.":"잔여량 조회 중…"):"이 모델 그룹의 한도가 제공되지 않았습니다.");
-        foreach(var window in windows)
-        {
-            string reset=window.ResetsAt is {} t?$"{t.ToLocalTime():MM.dd HH:mm} 초기화":"초기화 시각 미제공";
-            detail.Add($"{Period(window.Period)} {Percent(window.RemainingPercent)} · {reset}");
-        }
-        if(snapshot!=null)detail.Add($"마지막 조회 {snapshot.CheckedAt.ToLocalTime():MM.dd HH:mm}");
+        double? remaining=QuotaFormatting.MinRemainingPercent(group);
+        string periods=string.Join("\n",QuotaFormatting.DisplayLines(group));
+        var source=new QuotaDetail(label,group,snapshot?.CheckedAt,error,quotaRequest!=null);
         var logo=(DataTemplate)Application.Current.Resources[provider==QuotaProvider.Codex?"OpenAILogo":"GeminiLogo"];
-        return new QuotaRow(logo,label+"  "+summary+(error==null?"":" !"),remaining??0,
-            string.Join("\n",detail),Sidebar.Visibility,error!=null?"!":remaining.HasValue?"":"?");
+        return new QuotaRow(logo,label,periods,remaining??0,source,
+            Sidebar.Visibility,error!=null?"!":remaining.HasValue?"":"?");
+    }
+    private void QuotaToolTipOpened(object sender,RoutedEventArgs e)
+    {
+        if(sender is ToolTip { Tag: QuotaRow row })row.RefreshDetail(DateTimeOffset.Now);
     }
     private void DrawQuota()
     {
@@ -146,7 +134,7 @@ public sealed partial class MainWindow
         RouteArrow.Text=current==null?"":"   →   ";
         WorkerName.Text=worker?.Name??"";
         WorkerEffort.Text=worker==null?"":" · "+(worker.Effort?.Name??(current!.UseProviderWorkerDefault?"기본값":"자동"));
-        string detail=current==null?"지휘 및 작업 모델 선택":$"{leader!.Label}\n{selected.Detail}\n\n{worker!.Label}\n{selectedWorker.Detail}";
+        string detail=current==null?"지휘 및 작업 모델 선택":$"{leader!.Label}\n{(leader.Provider=="OpenAI API"?"OpenAI API 크레딧 사용":leader.Provider=="Codex"?codex.Detail:selected.Detail)}\n\n{worker!.Label}\n{selectedWorker.Detail}";
         if(AutomationProperties.GetHelpText(ModelButton)!=detail)
         {
             ToolTipService.SetToolTip(ModelQuotaHint,detail+"\n모델 선택 · Ctrl+Shift+M");

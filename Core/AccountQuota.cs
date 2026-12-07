@@ -19,6 +19,79 @@ public sealed record QuotaSnapshot(DateTimeOffset CheckedAt,QuotaGroup[] Groups)
     }
 }
 
+public sealed record QuotaDetail(string Label, QuotaGroup? Group, DateTimeOffset? CheckedAt, string? Error, bool Loading)
+{
+    public string Format(DateTimeOffset now)
+    {
+        var lines = new List<string> { Label + " 잔여량" };
+        if (Error != null) lines.Add(Error);
+        if (Group is { Windows.Length: > 0 })
+        {
+            foreach (var window in QuotaFormatting.OrderedWindows(Group))
+            {
+                string reset = "초기화 시각 미제공";
+                if (window.ResetsAt is {} time)
+                {
+                    reset = $"{time.ToLocalTime():MM.dd HH:mm} 초기화";
+                    if (window.Period == "weekly")
+                        reset += QuotaFormatting.RelativeResetSuffix(time, now);
+                }
+                lines.Add($"{QuotaFormatting.WindowLabel(window.Period)} {QuotaFormatting.PercentLabel(window.RemainingPercent)} · {reset}");
+            }
+        }
+        else if (CheckedAt.HasValue) lines.Add("이 모델 그룹의 한도가 제공되지 않았습니다.");
+        else lines.Add(Loading ? "잔여량 조회 중…" : "조회된 잔여량이 없습니다.");
+        if (CheckedAt is {} checkedAt) lines.Add($"마지막 조회 {checkedAt.ToLocalTime():MM.dd HH:mm}");
+        return string.Join("\n", lines);
+    }
+}
+
+public static class QuotaFormatting
+{
+    internal static string RelativeResetSuffix(DateTimeOffset resetsAt, DateTimeOffset now)
+    {
+        var remaining = resetsAt - now;
+        if (remaining <= TimeSpan.Zero) return "";
+        long totalMinutes = (long)Math.Floor(remaining.TotalMinutes);
+        if (totalMinutes == 0) return " (1분 미만)";
+        long days = totalMinutes / 1440;
+        long hours = totalMinutes / 60 % 24;
+        long minutes = totalMinutes % 60;
+        if (days > 0) return hours > 0 ? $" ({days}일 {hours}시간 후)" : $" ({days}일 후)";
+        if (hours > 0) return minutes > 0 ? $" ({hours}시간 {minutes}분 후)" : $" ({hours}시간 후)";
+        return $" ({minutes}분 후)";
+    }
+
+    public static string WindowLabel(string window) => window switch
+    {
+        "5h" => "5시간",
+        "weekly" => "주간",
+        "daily" => "일간",
+        "primary" => "기본",
+        "secondary" => "추가",
+        "individual" => "개인 지출 한도",
+        _ => window
+    };
+
+    public static string PercentLabel(double remainingPercent) => Math.Clamp(remainingPercent, 0, 100) switch
+    {
+        > 0 and < 1 => "<1%",
+        > 99 and < 100 => ">99%",
+        var value => $"{value:0}%"
+    };
+
+    public static QuotaWindow[] OrderedWindows(QuotaGroup group) =>
+        group.Windows.OrderBy(window => window.Period switch { "5h" => 0, "weekly" => 2, _ => 1 }).ToArray();
+
+    public static string[] DisplayLines(QuotaGroup? group) =>
+        group is { Windows.Length: > 0 }
+            ? OrderedWindows(group).Select(window => $"{WindowLabel(window.Period)} {PercentLabel(window.RemainingPercent)}").ToArray()
+            : ["—"];
+
+    public static double? MinRemainingPercent(QuotaGroup? group) =>
+        group is { Windows.Length: > 0 } ? Math.Clamp(group.Windows.Min(window => window.RemainingPercent), 0, 100) : null;
+}
+
 public static class AccountQuota
 {
     public static async Task<QuotaSnapshot> Read(QuotaProvider provider,string stateDirectory,CancellationToken ct)

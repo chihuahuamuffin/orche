@@ -18,6 +18,11 @@ internal static class ParallelRuns
         {
             var prompt=await Console.In.ReadToEndAsync();
             var name=prompt.Split('\n')[0].Trim();
+            if(Scenario=="worker-judgment" && name=="recheck")
+            {
+                Emit(new {type="item.completed",item=new {type="agent_message",text="evidence-recheck"}});
+                return;
+            }
             if(Scenario=="single-hard" && name=="one")
             {
                 Emit(new {type="item.completed",item=new {type="agent_message",text="one verified result"}});
@@ -50,10 +55,12 @@ internal static class ParallelRuns
             }
             Require(Names.Contains(name),"unexpected worker brief");
             string session=Guid.NewGuid().ToString("N");
-            File.WriteAllText(Path.Combine(State,name+".started"),Environment.ProcessId.ToString());
+            // PM UI fixtures run several assignments with the same worker names concurrently.
+            string marker=Scenario=="pm-board"?name+"-"+Environment.ProcessId:name;
+            File.WriteAllText(Path.Combine(State,marker+".started"),Environment.ProcessId.ToString());
             Emit(new {type="thread.started",thread_id=session});
             Emit(new {type="item.started",item=new {type="command_execution"}});
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(Scenario=="pm-board"?240:25));
             // A sequential implementation can never pass this barrier.
             while(Directory.GetFiles(State,"*.started").Length<3)await Task.Delay(20,timeout.Token);
             if(EditScenario)
@@ -62,8 +69,9 @@ internal static class ParallelRuns
                 File.WriteAllText(name+".txt","prepared-"+name);
             }
             if(Scenario=="cancel" || Environment.GetEnvironmentVariable("ORCHE_TEST_GATE")=="1")
-                while(!File.Exists(Path.Combine(State,"release")))await Task.Delay(25,timeout.Token);
-            if(name=="beta" && Scenario=="partial"){Emit(new {type="turn.failed",error=new {message="beta failure"}});return;}
+                while(!File.Exists(Path.Combine(State,"release")) && !File.Exists(Path.Combine(State,name+".release")))
+                    await Task.Delay(25,timeout.Token);
+            if(name=="beta" && Scenario is "partial" or "worker-judgment"){Emit(new {type="turn.failed",error=new {message="beta failure"}});return;}
             if(name=="gamma")await Task.Delay(350);
             string report="evidence-"+name;
             if(RoutingCases.Mixed && name=="beta")report=JsonSerializer.Serialize(new {report,checks=new[]{new {criterion="check",status="pass",evidence="read"}}});
@@ -105,10 +113,76 @@ internal static class ParallelRuns
                 string incoming=(string)req["params"]!["prompt"]![0]!["text"]!;
                 object decision;
                 if(Scenario=="efforts")Require(level=="medium","coordinator prompt did not use the selected effort");
-                if(Scenario=="default-reset")
+                if(incoming.StartsWith("ORCHE_PM_CHECK"))
+                {
+                    var data=JsonNode.Parse(incoming.Split('\n')[^1])!;
+                    var incidents=data["incidents"]!.AsObject();
+                    var duties=data["duties"]!.AsArray();
+                    PmIntervention Assess(KeyValuePair<string,JsonNode?> item)
+                    {
+                        if(data["approvalReview"]?[item.Key] is {} review)
+                        {
+                            if(File.Exists(Path.Combine(State,"prefer-alternative")))return new(item.Key,"redirect","USE_LOCAL_OUTPUT");
+                            var rule=(string?)review["rules"]!.AsArray().FirstOrDefault()?["Id"];
+                            return rule!=null?new(item.Key,"approve","현재 프로젝트에서 같은 git status 명령의 상태 조회만 요청했습니다.",rule)
+                                :new(item.Key,"ask","등록된 승인 범위와 다른 명령입니다.");
+                        }
+                        return (string?)item.Value?["Kind"]=="승인 대기"?new(item.Key,"redirect","USE_LOCAL_OUTPUT")
+                            :new(item.Key,"retry","복구 경로로 재시도");
+                    }
+                    decision=new{summary=(string?)data["reason"]=="정기 점검"?"정기 점검 완료":"프로젝트 점검 결과",incidents=incidents.Select(Assess),
+                        duties=duties.Select(d=>new{id=(string)d!["Id"]!,result="확인 조건 평가",task=(string?)data["reason"]=="사용자 요청"?"5000개 항목 이동 측정":null})};
+                }
+                else if(Scenario=="pm-board" && incoming.StartsWith("ORCHE_WORKER_PERMISSION"))
+                    decision=new{action="ask_user",report="승인 필요"};
+                else if(Scenario=="pm-board" && incoming.Contains("USE_LOCAL_OUTPUT"))
+                    decision=new{action="finish",report="승인 없이 대안 전달 확인"};
+                else if(Scenario=="pm-board" && incoming.Contains("워커 보고 도착") && incoming.Contains("accept"))
+                    decision=new{action="finish",report="자동 승인 결과 수신"};
+                else if(Scenario=="pm-board" && incoming.Contains("워커 보고 도착") && incoming.Contains("decline"))
+                    decision=new{action="finish",report="범위 밖 요청 거절 수신"};
+                else if(Scenario=="pm-board" && incoming.Contains("위임범위테스트"))
+                    decision=incoming.Contains("decline")?(object)new{action="finish",report="범위 밖 요청 거절 수신"}:
+                        new{action="inspect",task="fixture-approval-different",report="다른 권한 요청"};
+                else if(Scenario=="pm-board" && incoming.Contains("위임동작테스트"))
+                    decision=incoming.Contains("accept")?(object)new{action="finish",report="자동 승인 결과 수신"}:
+                        new{action="inspect",task="fixture-approval-allow",report="자동 승인 테스트 요청"};
+                else if(Scenario=="pm-board" && incoming.Contains("승인경로테스트"))
+                    decision=new{action="inspect",task="fixture-approval-deny",report="승인 경로 검증"};
+                else if(Scenario=="pm-board" && incoming.Contains("일회보고테스트"))
+                {
+                    var target=System.Text.RegularExpressions.Regex.Match(incoming,"""[{]"Id":"([0-9a-f]{32})","Title":[^}]*?"current":false""");
+                    decision=new{action="schedule_report",title="테스트 진척",query=target.Groups[1].Value,report="예약"};
+                }
+                else if(Scenario=="pm-board" && incoming.Contains("상시책임테스트"))
+                    decision=new{action="duty",title="프레임 확인",task="이동 경로 변경 시",report="책임 등록"};
+                else if(Scenario=="pm-board" && incoming.Contains("강제실패점검") && !incoming.Contains("복구 경로로 재시도"))
+                    decision=new{action="blocked",report="빌드 출력 경로 확인 필요"};
+                else if(Scenario=="pm-board" && incoming.Contains("복구 경로로 재시도"))
+                    decision=new{action="reply",report="복구 확인 완료"};
+                else if(Scenario=="pm-board" && incoming.Contains("당신은 프로젝트 PM입니다") && incoming.Contains("세 번째 배정에 새 지침을 전달해"))
+                    decision=new{action="resume_session",query="third",task="THIRD_RESUME_SCOPE",report="세 번째 배정 재개"};
+                else if(Scenario=="pm-board" && incoming.Contains("새 사용자 요청:\nthird\n") && incoming.Contains("THIRD_RESUME_SCOPE"))
+                {
+                    File.WriteAllText(Path.Combine(State,"third-resume-received"),"ok");
+                    decision=new{action="reply",report="최초 배정과 재개 지시 수신"};
+                }
+                else if(Scenario=="pm-board" && incoming.Contains("당신은 프로젝트 PM입니다") && incoming.Contains("첫 번째 세션의 남은 일을 계속 맡겨"))
+                {
+                    Require(incoming.Contains("directory") && incoming.Contains("first"),"missing session directory");
+                    decision=new{action="resume_session",query="first",report="기존 세션 재개"};
+                }
+                else if(Scenario=="pm-board" && incoming.Contains("당신은 프로젝트 PM입니다"))
+                    decision=new{action="enqueue",report="네 작업을 배정했습니다.",tasks=new[]{"first","second","third","fourth"}.Select(title=>new{title,task=title})};
+                else if(Scenario=="default-reset")
                 {
                     Require(level=="high" && (string?)req["params"]?["sessionId"]=="leader","resumed the wrong level or session");
                     decision=new{action="reply",report="기본값으로 복원했습니다."};
+                }
+                else if(Scenario.StartsWith("permission-") && incoming.StartsWith("ORCHE_WORKER_PERMISSION"))
+                {
+                    Require(incoming.Contains("git status"),"permission command missing");
+                    decision=Scenario=="permission-redirect"?(object)new{action="redirect",message="USE_LOCAL_OUTPUT",strategy="workspace_output"}:new{action="ask_user",report="사용자 승인이 필요합니다."};
                 }
                 else if(incoming.StartsWith("ORCHE_ACTIVE_TURNS"))decision=new{action="continue"};
                 else if(++turn==1 && Scenario=="resume-apply")
@@ -118,13 +192,18 @@ internal static class ParallelRuns
                 }
                 else if(Scenario=="resume-apply" && turn==2)decision=new {action="review",report="통합 검증",task="check-integrated"};
                 else if(Scenario=="resume-apply")decision=new {action="finish",report="재개한 수정안을 검증했습니다."};
+                else if(Scenario.StartsWith("permission-"))
+                {
+                    if(turn==1)decision=new{action="inspect",task=Scenario=="permission-redirect"?"fixture-approval-deny":"fixture-approval-allow",report="조사"};
+                    else{Require(incoming.Contains(Scenario=="permission-redirect"?"USE_LOCAL_OUTPUT":"accept"),"worker did not receive decision");decision=new{action="finish",report="권한 판단 완료"};}
+                }
                 else if(Scenario=="single-hard")
                     decision=turn==1?(object)new {action="inspect",task="one",report="하나의 가설 추적",effort="xhigh"}:new{action="finish",report="단일 조사 완료"};
                 else if(turn==1 && RoutingCases.Mixed)
                 {
                     Require(incoming.Contains("이번 작업 모델의 지원 추론 강도: "+string.Join(", ",RoutingCases.Levels())),"missing first-plan capabilities");
                     decision=new {action="parallel",report="분담 계획",tasks=Names.Select(n=>new {title=n,task=n,
-                        action=n=="beta"?"review":"inspect",effort=n=="alpha"?"low":n=="beta"?"medium":"xhigh",moonshot=n=="gamma"})};
+                        model=n=="alpha"?"gpt-6.2-sol":"gpt-6.2-astra",action=n=="beta"?"review":"inspect",effort=n=="alpha"?"low":n=="beta"?"medium":"xhigh",moonshot=n=="gamma"})};
                 }
                 else if(turn==1)
                     decision=new {action="parallel",report="분담 계획",criteria=EditScenario?new[]{new{id="files",kind="review",method="세 파일의 실제 내용 검사"}}:null,tasks=Names.Select((n,i)=>new {title=n,task=n,
@@ -135,8 +214,9 @@ internal static class ParallelRuns
                 else if(turn==2)
                 {
                     if(Scenario=="merge-conflict")File.WriteAllText(Path.Combine(State,"gamma.txt"),"user-edit");
-                    foreach(var n in Names)Require(incoming.Contains(n=="beta" && Scenario=="partial"?"beta failure":"evidence-"+n),"missing child result "+n);
-                    decision=Scenario=="resume-edits"?(object)new {action="blocked",report="통합 보류"}:EditScenario?new {action="integrate",report="통합",task="integrate-proposals"}:
+                    foreach(var n in Names)Require(incoming.Contains(n=="beta" && Scenario is ("partial" or "worker-judgment")?"beta failure":"evidence-"+n),"missing child result "+n);
+                    decision=Scenario=="worker-judgment"?(object)new {action="inspect",title="재확인",task="recheck",report="두 보고는 일치하지만 실패한 가설의 근거가 부족해 한 번 더 확인하겠습니다."}:
+                        Scenario=="resume-edits"?(object)new {action="blocked",report="통합 보류"}:EditScenario?new {action="integrate",report="통합",task="integrate-proposals"}:
                         new {action="finish",report="세 결과를 종합했습니다."};
                 }
                 else if(Scenario=="edits" && turn==3)decision=new {action="review",report="검증",task="check-integrated"};
@@ -159,12 +239,13 @@ internal static class ParallelRuns
         try
         {
             Environment.SetEnvironmentVariable(keys[0],exe);Environment.SetEnvironmentVariable(keys[1],exe);
-            foreach(string scenario in new[]{"success","efforts","single-hard","auto-route","pinned-route","provider-route","freeform-route","retired-rule","correct-all","no-ultra","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
+            foreach(string scenario in new[]{"permission-redirect","permission-user","success","efforts","single-hard","auto-route","model-route","pinned-route","provider-route","freeform-route","retired-rule","correct-all","no-ultra","partial","cancel","readonly","overlap","conflict","edits","merge-conflict","resume-edits"})
             {
                 var dir=Directory.CreateDirectory(Path.Combine(root,scenario)).FullName;
                 Environment.SetEnvironmentVariable(keys[2],scenario);Environment.SetEnvironmentVariable(keys[3],dir);
                 using var store=new ConversationStore(Path.Combine(dir,"state"));
                 var chat=new Conversation{Project=dir};
+                if(scenario=="model-route")chat.Worker=new(ModelList.AutoWorkerId,"자동");
                 if(scenario=="pinned-route")chat.Worker=chat.Worker with {Effort=new("medium","Medium")};
                 if(scenario=="provider-route")chat.UseProviderWorkerDefault=true;
                 if(scenario=="efforts")
@@ -188,6 +269,16 @@ internal static class ParallelRuns
                     "retired-rule"=>"아래는 폐기한 설정이니 적용하지 마.\n리뷰는 울트라로.\n현재 작업은 알아서 판단해.",
                     "correct-all"=>"리뷰는 울트라로. 아니다, 모두 low로.",
                     _=>RoutingCases.Mixed?"원인을 비교해. 리뷰는 울트라로":"통합 테스트"};
+                if(scenario.StartsWith("permission-"))
+                {
+                    int clicks=0;
+                    var control=new RunControl{AskPermission=(_,_)=>{clicks++;return Task.FromResult(new PermissionAnswer(true));}};
+                    await new WorkbenchRunner().Run(chat,prompt,[],false,store.DirectoryPath,Save,token.Token,control:control);
+                    string previous=store.PriorCases(dir,"next","inspect / 명령 실행 / git status / 범위 미분류");
+                    Require(chat.Status=="완료" && clicks==(scenario=="permission-user"?1:0) && previous.Contains("워커 보고 도착") &&
+                        previous.Contains("검증 미관찰") && (scenario!="permission-redirect" || previous.Contains("USE_LOCAL_OUTPUT")),"approval route or case outcome: "+chat.Messages.Last().Text+" / "+previous);
+                    Console.WriteLine("PASS "+scenario);continue;
+                }
                 await new WorkbenchRunner().Run(chat,prompt,[],scenario!="readonly",store.DirectoryPath,Save,token.Token);
                 var saved=store.Load().Single();
                 var children=saved.Messages.SingleOrDefault(m=>m.Workers!=null)?.Workers??[];

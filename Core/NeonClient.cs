@@ -5,7 +5,9 @@ using System.Text.Json.Nodes;
 
 namespace LocalWorkbench.Core;
 
-internal sealed class NeonClient : IDisposable
+public sealed record NeonStreamUpdate(string Kind, string? Text = null);
+
+internal sealed class NeonClient : ICoordinator
 {
     private readonly Process process;
     private readonly Task<string> stderr;
@@ -89,7 +91,7 @@ internal sealed class NeonClient : IDisposable
         }
         return info;
     }
-    public async Task<string> Prompt(string text, IReadOnlyList<Attachment> files,CancellationToken ct)
+    public async Task<string> Prompt(string text, IReadOnlyList<Attachment> files,CancellationToken ct, Action<NeonStreamUpdate>? onUpdate = null)
     {
         var prompt=new List<object> {new {type="text",text}};
         foreach(var f in files)
@@ -103,11 +105,11 @@ internal sealed class NeonClient : IDisposable
             else prompt.Add(new {type="text",text=await AttachmentText.Describe(f,ct)});
         }
         var response=new StringBuilder();
-        var result=await Request("session/prompt",new {sessionId=SessionId,prompt},ct,response);
+        var result=await Request("session/prompt",new {sessionId=SessionId,prompt},ct,response,onUpdate);
         if(result["stopReason"]?.ToString()!="end_turn") throw new IOException("지휘 모델 응답 중단: "+result["stopReason"]);
         return response.ToString();
     }
-    private async Task<JsonNode> Request(string method, object parameters, CancellationToken ct,StringBuilder? answer=null)
+    private async Task<JsonNode> Request(string method, object parameters, CancellationToken ct,StringBuilder? answer=null, Action<NeonStreamUpdate>? onUpdate=null)
     {
         var id=++nextId;
         await Write(new {jsonrpc="2.0",id,method,@params=parameters},ct);
@@ -130,9 +132,25 @@ internal sealed class NeonClient : IDisposable
                 }
                 else if(call=="session/update" && msg["params"]?["sessionId"]?.ToString()==SessionId)
                 {
-                    var change=msg["params"]?["update"];
-                    if(change?["sessionUpdate"]?.ToString()=="agent_message_chunk" && change["content"]?["type"]?.ToString()=="text")
-                        answer?.Append(change["content"]?["text"]?.ToString());
+                    var change=msg["params"]?["update"] as JsonObject;
+                    var kind=StringValue(change?["sessionUpdate"]);
+                    var content=change?["content"] as JsonObject;
+                    var chunk=StringValue(content?["text"]);
+                    if(kind=="agent_message_chunk" && StringValue(content?["type"])=="text")
+                    {
+                        if(chunk is { Length: > 0 })answer?.Append(chunk);
+                        onUpdate?.Invoke(new("text",chunk));
+                    }
+                    else if(onUpdate!=null)
+                    {
+                        if(kind?.Contains("thought",StringComparison.OrdinalIgnoreCase)==true)
+                            onUpdate(new("thought",string.IsNullOrEmpty(chunk) ? StringValue(change?["text"]) : chunk));
+                        else
+                        {
+                            var status=chunk ?? StringValue(change?["text"]) ?? StringValue(change?["status"]);
+                            onUpdate(new("status",status is { Length: > 80 } ? status[..80] : status));
+                        }
+                    }
                 }
             }
             else if(msg["id"]?.ToString()==id.ToString(System.Globalization.CultureInfo.InvariantCulture))
@@ -142,6 +160,9 @@ internal sealed class NeonClient : IDisposable
             }
         }
     }
+    private static string? StringValue(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
     private async Task Write(object data,CancellationToken ct)
     {
         await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(data).AsMemory(),ct);
@@ -151,5 +172,140 @@ internal sealed class NeonClient : IDisposable
     public void Dispose()
     {
         try { Stop(); } finally { process.Dispose(); }
+    }
+}
+
+public sealed class StreamingReportExtractor
+{
+    private enum Phase { Start, Fence, Object, Key, Colon, Value, SkipValue, Done }
+    private enum Token { None, Key, Report, Action, Ignored }
+
+    private Phase phase;
+    private Token token, valueToken;
+    private int fenceTicks, depth, unicodeDigits, unicodeValue;
+    private bool escaped;
+    private char highSurrogate;
+    private readonly StringBuilder key = new();
+    private readonly StringBuilder report = new();
+    private readonly StringBuilder action = new();
+    private string snapshot = "";
+
+    public string CurrentReport => snapshot.Length == report.Length ? snapshot : snapshot = report.ToString();
+    public bool HasReport { get; private set; }
+    public string? CompletedAction { get; private set; }
+
+    public void Append(string chunk)
+    {
+        foreach (char c in chunk)
+        {
+            if (phase == Phase.Done) return;
+            if (token != Token.None) { ReadString(c); continue; }
+            if (char.IsWhiteSpace(c) && phase != Phase.Fence) continue;
+
+            switch (phase)
+            {
+                case Phase.Start:
+                    if (c == '\x60') { fenceTicks = 1; phase = Phase.Fence; }
+                    else phase = c == '{' ? Phase.Key : Phase.Done;
+                    break;
+                case Phase.Fence:
+                    if (fenceTicks < 3)
+                    {
+                        if (c == '\x60') fenceTicks++;
+                        else phase = Phase.Done;
+                    }
+                    else if (c == '\n') phase = Phase.Object;
+                    break;
+                case Phase.Object:
+                    phase = c == '{' ? Phase.Key : Phase.Done;
+                    break;
+                case Phase.Key:
+                    if (c == '"') { token = Token.Key; key.Clear(); }
+                    else phase = Phase.Done;
+                    break;
+                case Phase.Colon:
+                    phase = c == ':' ? Phase.Value : Phase.Done;
+                    break;
+                case Phase.Value:
+                    phase = Phase.SkipValue;
+                    if (c == '"')
+                    {
+                        token = valueToken;
+                        if (token == Token.Report) HasReport = true;
+                        break;
+                    }
+                    goto case Phase.SkipValue;
+                case Phase.SkipValue:
+                    // Delimiters inside a nested value or a quoted string cannot start a root key.
+                    if (c == '"') token = Token.Ignored;
+                    else if (c is '{' or '[') depth++;
+                    else if (c is '}' or ']') { if (depth == 0) phase = Phase.Done; else depth--; }
+                    else if (c == ',' && depth == 0) phase = Phase.Key;
+                    break;
+            }
+        }
+    }
+
+    private void ReadString(char c)
+    {
+        if (unicodeDigits > 0)
+        {
+            if (!Uri.IsHexDigit(c)) { phase = Phase.Done; return; }
+            unicodeValue = (unicodeValue << 4) | Uri.FromHex(c);
+            if (--unicodeDigits > 0) return;
+            c = (char)unicodeValue;
+        }
+        else if (escaped)
+        {
+            escaped = false;
+            if (c == 'u') { unicodeDigits = 4; unicodeValue = 0; return; }
+            c = c switch
+            {
+                '"' or '\\' or '/' => c, 'b' => '\b', 'f' => '\f', 'n' => '\n',
+                'r' => '\r', 't' => '\t', _ => '\0'
+            };
+            if (c == '\0') { phase = Phase.Done; return; }
+        }
+        else if (c == '\\') { escaped = true; return; }
+        else if (c == '"')
+        {
+            if (highSurrogate != 0) { phase = Phase.Done; return; }
+            if (token == Token.Action) CompletedAction = action.ToString();
+            else if (token == Token.Key)
+            {
+                string name = key.ToString();
+                if (name.Equals("report", StringComparison.OrdinalIgnoreCase))
+                {
+                    valueToken = Token.Report;
+                    report.Clear();
+                    snapshot = "";
+                    HasReport = false;
+                }
+                else if (name.Equals("action", StringComparison.OrdinalIgnoreCase))
+                {
+                    valueToken = Token.Action;
+                    action.Clear();
+                    CompletedAction = null;
+                }
+                else valueToken = Token.Ignored;
+                phase = Phase.Colon;
+            }
+            token = Token.None;
+            return;
+        }
+        else if (c < ' ') { phase = Phase.Done; return; }
+
+        if (token == Token.Key) key.Append(c);
+        if (token is not (Token.Report or Token.Action)) return;
+        var value = token == Token.Report ? report : action;
+        if (highSurrogate != 0)
+        {
+            if (!char.IsLowSurrogate(c)) { phase = Phase.Done; return; }
+            value.Append(highSurrogate).Append(c);
+            highSurrogate = default;
+        }
+        else if (char.IsHighSurrogate(c)) highSurrogate = c;
+        else if (char.IsLowSurrogate(c)) phase = Phase.Done;
+        else value.Append(c);
     }
 }

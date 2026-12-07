@@ -14,6 +14,8 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     Attachment[]? Files = null, string? Assignment = null)
 {
     public DateTimeOffset Time { get; init; } = DateTimeOffset.Now;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsResume { get; init; }
     public ChangeSet? Changes { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReportPreview? Notification { get; init; }
@@ -21,12 +23,19 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public ModelChoice? Model { get; init; }
     public string? WorkAction { get; init; }
     public WorkerRun[]? Workers { get; init; }
+    public string? AssignedWorkerId { get; init; }
     public string? WorkerId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? PmSessionIds {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PmSourceTitle {get;init;}
     public string? WorkerTitle { get; init; }
     public WorkerEffortRule[]? EffortRules { get; set; }
     public string? BatchId { get; init; }
     public RunLedger? Run { get; set; }
     public string? InputId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<CoordinatorProgress>? ProgressNotes { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsRequest=>Author=="나" && Kind=="요청";
     public string? RunId { get; set; }
@@ -59,11 +68,22 @@ public sealed class Conversation
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Project { get; set; } = "";
+    public bool AutomaticRecoveryUsed {get;set;}
+    public ProjectBoard? Board { get; set; }
     public string? ReconnectedFrom { get; set; }
     public string Title { get; set; } = "새 대화";
+    public bool Archived {get;set;}
+    public bool Pinned {get;set;}
+    public bool TitleManuallySet { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long DraftRevision { get; set; }
+    public string? SuggestedQuestion { get; set; }
     public string Status { get; set; } = "대기";
     public string? UnreadResultTag { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public Dictionary<string,string> HandoffVersions { get; set; }=new();
+    public string? HandoffLeader { get; set; }
+    public string? CoordinatorSessionProvider { get; set; }
     public string? NeonSession { get; set; }
     public bool RestoreCoordinatorDefault { get; set; }
     public ModelChoice Coordinator { get; set; } = ModelChoice.DefaultCoordinator;
@@ -99,7 +119,7 @@ public sealed class Conversation
     }
 }
 
-public sealed class ConversationStore : IDisposable
+public sealed partial class ConversationStore : IDisposable
 {
     public static string DefaultDirectory => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "NeonAstraWorkbench");
@@ -114,6 +134,9 @@ public sealed class ConversationStore : IDisposable
         db.Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS worker_cases(project TEXT,run TEXT,worker TEXT,signature TEXT,decision TEXT,alternative TEXT,strategy TEXT,clicks INTEGER,outcome TEXT,verification TEXT,updated INTEGER,PRIMARY KEY(project,run,worker,signature));
+            CREATE INDEX IF NOT EXISTS worker_case_lookup ON worker_cases(signature,updated);
+            CREATE TABLE IF NOT EXISTS handoff_notes(scope TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,version TEXT NOT NULL,updated INTEGER NOT NULL,source TEXT NOT NULL,PRIMARY KEY(scope,id));
             CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, updated TEXT NOT NULL, document TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ui_preferences(key TEXT PRIMARY KEY, value REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS quota_snapshots(provider TEXT PRIMARY KEY, document TEXT NOT NULL);
@@ -201,7 +224,32 @@ public sealed class ConversationStore : IDisposable
             id.Value=chat.Id;
             if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("다시 연결할 대화 기록을 찾을 수 없습니다.");
         }
+        // Relinking into an existing project keeps both histories and one active PM board.
+        var sourceManager=affected.FirstOrDefault(c=>c.Board!=null);
+        var targetManager=chats.FirstOrDefault(c=>c.Board!=null && StringComparer.OrdinalIgnoreCase.Equals(c.Project,destination));
+        ProjectBoard? merged=null;
+        if(sourceManager!=null && targetManager!=null)
+        {
+            var watch=JsonSerializer.Deserialize<PmWatch>(JsonSerializer.Serialize(targetManager.Board!.Watch))!;
+            watch.ApprovalRules.AddRange(sourceManager.Board!.Watch.ApprovalRules.Select(r=>r with {Enabled=false}));
+            watch.ApprovalHistory.AddRange(sourceManager.Board.Watch.ApprovalHistory);
+            watch.Reports.AddRange(sourceManager.Board!.Watch.Reports);
+            watch.Duties.AddRange(sourceManager.Board!.Watch.Duties);
+            foreach(var pair in sourceManager.Board.Watch.Incidents)watch.Incidents.TryAdd(pair.Key,pair.Value);
+            merged=new(){Watch=watch,Tasks=[..targetManager.Board.Tasks,..sourceManager.Board.Tasks]};
+            using var boards=db.CreateCommand();
+            boards.Transaction=transaction;
+            boards.CommandText="UPDATE chats SET document=json_set(document,'$.Board',json($board)) WHERE id=$manager";
+            var board=boards.Parameters.Add("$board",SqliteType.Text);
+            var manager=boards.Parameters.Add("$manager",SqliteType.Text);
+            foreach(var (owner,value) in new[]{(sourceManager,"null"),(targetManager,JsonSerializer.Serialize(merged))})
+            {
+                manager.Value=owner.Id;board.Value=value;
+                if(boards.ExecuteNonQuery()!=1)throw new InvalidOperationException("프로젝트 PM 기록을 찾을 수 없습니다.");
+            }
+        }
         transaction.Commit();
+        if(merged!=null){sourceManager!.Board=null;targetManager!.Board=merged;}
         foreach(var chat in affected)
         {
             chat.ReconnectedFrom??=chat.Project;

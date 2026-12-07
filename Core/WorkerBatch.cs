@@ -18,11 +18,13 @@ public sealed class WorkerRun : INotifyPropertyChanged
     public string? StagingDirectory { get; set; }
     public string? WorkingDirectory { get; set; }
     public ProposalFile[]? Manifest { get; set; }
+    internal bool KeepOutput { get; init; }
     internal bool IsolatedCheck { get; set; }
     internal string? ReviewProject { get; set; }
     public bool GitWorktree { get; set; }
     public bool Optional { get; init; }
     public bool Moonshot { get; init; }
+    internal string? PlannedModel { get; init; }
     internal string? PlannedEffort { get; init; }
     public ModelChoice? AssignedModel { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -34,6 +36,8 @@ public sealed class WorkerRun : INotifyPropertyChanged
     private string status="대기", detail="작업자 첫 응답 대기";
     public string Status { get=>status; set=>Set(ref status,value); }
     public string Detail { get=>detail; set=>Set(ref detail,value); }
+    private string publicUpdate="";
+    public string PublicUpdate { get=>publicUpdate; set=>Set(ref publicUpdate,value); }
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Set(ref string field,string value,[CallerMemberName] string? property=null)
     {
@@ -43,7 +47,38 @@ public sealed class WorkerRun : INotifyPropertyChanged
     }
 }
 
-internal sealed record WorkerEvent(int Index,string? Detail=null,string? Session=null,WorkerAnswer? Answer=null,string? Error=null,bool Cancelled=false,string? Turn=null,bool Wake=false);
+internal sealed record PermissionReview(WorkerPermission Request,CancellationToken Token)
+{
+    // The leader may decline and suggest an in-sandbox alternative. Only the user can grant permission.
+    internal TaskCompletionSource<string?> Alternative {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal string? PmFeedback {get;set;}
+    internal volatile bool Handled;
+    internal string Strategy {get;set;}="other";
+    internal async Task<PermissionAnswer> Resolve(Func<WorkerPermission,CancellationToken,Task<PermissionAnswer>> user)
+    {
+        using var dialog=CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var grace=Task.Delay(TimeSpan.FromSeconds(8),dialog.Token);
+        await Task.WhenAny(Alternative.Task,grace).WaitAsync(Token);
+        Token.ThrowIfCancellationRequested();
+        if(Alternative.Task.IsCompletedSuccessfully)
+        {
+            dialog.Cancel();
+            string? early=Alternative.Task.Result;
+            return early!=null?new(false,early):await user(Request,Token);
+        }
+        var manual=user(Request,dialog.Token);
+        try
+        {
+            await Task.WhenAny(manual,Alternative.Task).WaitAsync(Token);
+            Token.ThrowIfCancellationRequested();
+            if(manual.IsCompleted)return await manual;
+            string? alternative=await Alternative.Task;
+            return alternative==null?await manual:new(false,alternative);
+        }
+        finally{dialog.Cancel();}
+    }
+}
+internal sealed record WorkerEvent(int Index,string? Detail=null,string? Session=null,WorkerAnswer? Answer=null,string? Error=null,bool Cancelled=false,string? Turn=null,bool Wake=false,string? PublicUpdate=null,PermissionReview? Permission=null,string? Resolution=null,string? ActionInfo=null,bool FailedAction=false);
 
 internal static class WorkerBatch
 {
@@ -88,40 +123,63 @@ internal static class WorkerBatch
 
     // Producers own independent CLI processes. Only the consumer updates the chat, SQLite and the UI.
     internal static async IAsyncEnumerable<WorkerEvent> Execute(WorkerRun[] jobs,string[] briefs,
-        string project,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct)
+        string project,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct,
+        Action<Action<WorkerRun,string,Attachment[]>>? registerStart=null)
     {
         using var group=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var channel=Channel.CreateUnbounded<WorkerEvent>(new(){SingleReader=true});
-        async Task RunOne(int index)
+        async Task RunOne(int index,WorkerRun job,string brief,Attachment[] inputFiles)
         {
             void Send(WorkerEvent item)=>channel.Writer.TryWrite(item);
             try
             {
                 group.Token.ThrowIfCancellationRequested();
-                var job=jobs[index];
                 string cwd=job.WorkingDirectory??project;
-                await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)));
+                async Task<PermissionAnswer> Review(WorkerPermission request,CancellationToken token)
+                {
+                    var review=new PermissionReview(request,token);
+                    Send(new(index,Permission:review));
+                    var answer=await review.Resolve(control.AskPermission!);
+                    if(answer.FromProjectManager)review.PmFeedback=answer.Feedback;
+                    review.Handled=true;
+                    Send(new(index,Permission:review,Resolution:answer.FromProjectManager?(answer.Approved?"PM 자동 승인":"PM 대안 전달"):answer.Approved?"사용자 승인":
+                        review.Alternative.Task.IsCompletedSuccessfully && answer.Feedback!=null && answer.Feedback==review.Alternative.Task.Result?"대안 선택":"사용자 거절"));
+                    return answer;
+                }
+                await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)),
+                    update=>Send(new(index,Detail:"진행 설명 도착",PublicUpdate:update)),(info,failed)=>Send(new(index,ActionInfo:info,FailedAction:failed)));
                 control.Active[job.Id]=turn;
                 WorkerAnswer answer;
-                try{answer=await turn.Run(cwd,briefs[index],job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,
-                    job.AssignedModel ?? throw new InvalidOperationException("작업 모델이 지정되지 않았습니다."),files,group.Token,job.ReviewProject);}
+                try{answer=await turn.Run(cwd,brief,job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,
+                    job.AssignedModel ?? throw new InvalidOperationException("작업 모델이 지정되지 않았습니다."),inputFiles,group.Token,job.ReviewProject,ask:control.AskPermission==null?null:Review,workerTitle:job.Title,canApproveWrites:job.Action=="edit");}
                 finally{control.Active.TryRemove(job.Id,out _);}
                 Send(new(index,Answer:answer));
             }
             catch(Exception) when(group.IsCancellationRequested){Send(new(index,Cancelled:true));}
             catch(Exception ex){Send(new(index,Error:ex.Message));}
         }
-        async Task Produce()
+        var producers=new List<Task>();
+        int outstanding=0;
+        void Start(WorkerRun job,string brief,Attachment[] inputFiles)
         {
-            try{await Task.WhenAll(Enumerable.Range(0,jobs.Length).Select(i=>Task.Run(()=>RunOne(i))));}
-            finally{channel.Writer.TryComplete();}
+            int index=producers.Count;
+            outstanding++;
+            producers.Add(Task.Run(()=>RunOne(index,job,brief,inputFiles)));
         }
+        for(int i=0;i<jobs.Length;i++)Start(jobs[i],briefs[i],files);
+        registerStart?.Invoke(Start);
         void Wake()=>channel.Writer.TryWrite(new(-1,Wake:true));
         control.InputReady+=Wake;
         if(control.HasInput)Wake();
-        var producer=Produce();
-        try{await foreach(var item in channel.Reader.ReadAllAsync())yield return item;}
-        finally{control.InputReady-=Wake;group.Cancel();await producer;}
+        try
+        {
+            while(outstanding>0)
+            {
+                var item=await channel.Reader.ReadAsync(ct);
+                if(item.Answer!=null || item.Error!=null || item.Cancelled)outstanding--;
+                yield return item;
+            }
+        }
+        finally{control.InputReady-=Wake;group.Cancel();await Task.WhenAll(producers);}
     }
-
 }

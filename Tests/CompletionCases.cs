@@ -7,6 +7,81 @@ using LocalWorkbench.Core;
 internal static class CompletionCases
 {
     private const string ProjectBuild = "cmd.exe /d /c dotnet build fixture.csproj --artifacts-path \"%ORCHE_VERIFY_OUTPUT%\" --nologo -v:q";
+    internal const string BuildWinui = "dotnet build .\\LocalWorkbench.csproj -c Debug --artifacts-path \"$env:ORCHE_VERIFY_OUTPUT\"";
+    internal const string TestCore = """& (Join-Path $env:ORCHE_VERIFY_OUTPUT 'bin\Workbench.Tests\debug\Workbench.Tests.exe')""";
+
+    internal static string ShellQuote(string value, bool rust) =>
+        "'" + value.Replace("'", rust ? "'\"'\"'" : "'\\''") + "'";
+
+    private static void VerifyReceipts()
+    {
+        const string project = @"C:\한 글";
+        VerifiedCriterion Record(string expected, List<CommandReceipt> receipts, string directory = project, string status = "pass")
+        {
+            var ledger = new RunLedger { Criteria = [new("check", "command", expected)] };
+            ledger.Record(new("session", "", receipts), [new("check", status, "review")], "state", directory);
+            return ledger.Evidence.Single();
+        }
+        void Check(bool ok, string name)
+        {
+            if (!ok) throw new InvalidOperationException("Receipt case: " + name);
+        }
+        foreach (var dir in new (string? actual, string expected, bool matches)[] {
+            (project, project, true), (@"c:\한 글\", project, true), (@"C:\", @"C:\", true),
+            ("file:///C:/%ED%95%9C%20%EA%B8%80", project, true), ("file://localhost/C:/한%20글", project, true),
+            (@"C:\dir\a#1", @"C:\dir\a#1", true), (@"C:\dir\a%20b", @"C:\dir\a%20b", true),
+            (@"C:\a%20b", @"C:\a b", false), (null, project, false), ("  ", project, false),
+            ("relative", project, false), (@"C:\other", project, false), ("https://example.org/", project, false),
+            ("file:///C:/x?", @"C:\x", false), ("file:///C:/x#", @"C:\x", false),
+            ("file:///C:/x?q", @"C:\x", false), ("file:///C:/x#f", @"C:\x", false),
+            ("file:///foo/bar", project, false), ("C:\\bad\0", project, false) })
+            Check((Record("git", [new("git", 0, dir.actual)], dir.expected).Command != null) == dir.matches, dir.actual ?? "null");
+
+        const string flags = "-NoProfile -NOLOGO -NonInteractive -Command ";
+        foreach (string method in new[] { BuildWinui.Trim(), TestCore, "echo '", @"echo C:\tail\" })
+        {
+            string windows = "\"" + System.Text.RegularExpressions.Regex.Replace(method, """(\\*)("|$)""",
+                m => new string('\\', 2 * m.Groups[1].Length) + (m.Groups[2].Value == "\"" ? "\\\"" : "")) + "\"";
+            foreach (string payload in new[] { method, "\"" + method + "\"", windows,
+                "\"" + method.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"",
+                ShellQuote(method, true), ShellQuote(method, false), ShellQuote(method, false) + "''" })
+            foreach (string exe in new[] { "pwsh", "\"C:\\Program Files\\pwsh.exe\"", "'C:\\Program Files\\PowerShell.exe'" })
+                Check(Record(method, [new(exe + " " + flags + payload, 0, project)]).Status == "pass", payload);
+        }
+        const string propsCommand = """dotnet test fixture.csproj --filter "A|B" -p:DirectoryBuildPropsPath="$env:ORCHE_VERIFY_OUTPUT\verify.props" """ ;
+        const string mixedPayload = """'dotnet test fixture.csproj --filter "A|B" -p:DirectoryBuildPropsPath="$env:ORCHE_VERIFY_OUTPUT'"\\verify.props\"" """;
+        Check(Record(propsCommand.Trim(), [new("powershell.exe -Command "+mixedPayload.Trim(),0,project)]).Status=="pass","Codex mixed quoting");
+        Check(Record(propsCommand.Replace("A|B","A").Trim(), [new("powershell.exe -Command "+mixedPayload.Trim(),0,project)]).Status=="unverified","different filter");
+        Check(Record(propsCommand.Trim(), [new("powershell.exe -Command "+mixedPayload.Trim()+"; exit 0",0,project)]).Status=="unverified","trailing exit");
+        foreach (int slashes in new[] { 1, 2 })
+        {
+            string actual = "pwsh -Command \"Write-Out" + new string('\\', slashes) + "\nput ok\"";
+            var receipt = new CommandReceipt(actual, 0, project);
+            Check(Record("Write-Output ok", [receipt]).Status == (slashes == 1 ? "pass" : "unverified"), actual);
+            if (slashes == 2) Check(Record("Write-Out\\\nput ok", [receipt]).Status == "pass", actual);
+        }
+        const string escaped = "pwsh -Command \"echo \\$env:ORCHE_VERIFY_OUTPUT \\`n\"";
+        const string expected = "echo $env:ORCHE_VERIFY_OUTPUT `n";
+        Check(Record(expected, [new(escaped, 0, project)]).Status == "pass", escaped);
+        Check(Record(expected, [new(escaped + " && whoami", 0, project)]).Status == "unverified", "trailing command");
+        foreach (string actual in new[] { "powershell -File git", "pwsh -EncodedCommand git", "pwsh -Unknown -Command git",
+            "pwsh -ExecutionPolicy Bypass -Command git", "pwsh -WorkingDirectory x -Command git", "pwsh -Command",
+            "cmd.exe /c powershell.exe -Command git", "bash -Command git", "powershell.bat -Command git",
+            "powershell.ps1 -Command git", "pwsh -Command 'git' && whoami", "pwsh -Command \"git\"; whoami",
+            "pwsh -Command \"git\" && \"whoami\"", "pwsh -Command git status", "pwsh -Command 'git", "pwsh -Command \"git" })
+            Check(Record("git", [new(actual, 0, project)]).Status == "unverified", actual);
+        Check(Record("git", []).Evidence == "지정한 명령의 종료 기록 없음 (비교 가능한 명령 기록 0건)", "empty summary");
+        List<CommandReceipt> split = [new("dotnet", 0, project), new("git", 0, @"C:\Users\SecretUser"),
+            new("FAKE_SECRET\npassword", 0, "relative"), new("node FAKE_SECRET", 0, null)];
+        var missed = Record("git", split);
+        Check(missed is { Status: "unverified", Command: null } && missed.Evidence.Length <= 240 &&
+            missed.Evidence == "지정한 명령의 종료 기록 없음 (총 4건 · git/다른 폴더/명령 일치, 기타/폴더 해석 불가/명령 불일치, node/폴더 누락/명령 불일치)", "sanitized summary");
+        Check(Record("git", [new("git", 0, project), new("git", 7, project), new("git", 0, null)]) is
+            { Status: "fail", Command.ExitCode: 7 }, "last matching receipt");
+        foreach (string status in new[] { "unverified", "fail" })
+            Check(Record("git", [new("git", 0, project)], status: status).Status == status, status);
+    }
+
     public static async Task Run(string[] args)
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
@@ -24,9 +99,11 @@ internal static class CompletionCases
                 File.WriteAllText(file, "changed");
                 result = "The assigned file changed.";
             }
-            else if (spec is "build-check" or "root-check")
+            else if (spec is "build-check" or "root-check" or "publish-only")
             {
                 string argsForCheck = spec=="root-check" ? ProjectBuild["cmd.exe ".Length..] : "/d /c verify.cmd";
+                if(spec=="publish-only" && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ORCHE_VERIFY_OUTPUT")))throw new Exception("missing standalone publish output root");
+                if(spec=="publish-only")argsForCheck="""/d /c dotnet publish fixture.csproj --artifacts-path "%ORCHE_VERIFY_OUTPUT%/build" -o "%ORCHE_VERIFY_OUTPUT%/publish" --nologo -v:q""";
                 var start = new ProcessStartInfo("cmd.exe", argsForCheck) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
                 using var process = Process.Start(start)!;
                 await process.StandardOutput.ReadToEndAsync();
@@ -66,12 +143,38 @@ internal static class CompletionCases
                         Emit(new { method = "session/update", @params = new { sessionId = "coordinator", update = new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text = "{\"action\":\"continue\"}" } } } });
                         Emit(new { id = (int)req["id"]!, result = new { stopReason = "end_turn" } }); continue;
                     }
+                    if (((string?)req["params"]!["prompt"]![0]!["text"])?.StartsWith("ORCHE_CRITERIA_CHANGE") == true)
+                    {
+                        foreach (var (kind, text) in new[] { ("agent_thought_chunk", "PRIVATE_THOUGHT"), ("agent_message_chunk", """{"quote":"PRIVATE_QUOTE","report":"PRIVATE_REPORT"}""") })
+                            Emit(new { method = "session/update", @params = new { sessionId = "coordinator", update = new { sessionUpdate = kind, content = new { type = "text", text } } } });
+                        Emit(new { id = (int)req["id"]!, result = new { stopReason = "end_turn" } });
+                        continue;
+                    }
                     ++turn;
+                    if (mode == "receipt-mismatch" && turn == 3 || mode == "receipt-revision" && turn == 4)
+                    {
+                        var progress = ((string)req["params"]!["prompt"]![0]!["text"]!).Split('\n')
+                            .Where(line => line.StartsWith("{\"results\":")).Select(line => JsonNode.Parse(line)!).Single();
+                        var checks = progress["results"]![0]!["Checks"]!.AsArray();
+                        var evidence = progress["Evidence"]!.AsArray();
+                        Assert(checks.Count == 2 && checks.All(c => (string?)c!["Status"] == "unverified"), "raw pass in coordinator prompt");
+                        if (mode == "receipt-revision")
+                            Assert(evidence.Count == 0 && checks.All(c => ((string)c!["Evidence"]!).Contains("리비전")), "stale coordinator evidence");
+                        else
+                            Assert(evidence.Count == 2 && checks.All(c => evidence.Any(e => (string?)e!["Id"] == (string?)c!["Criterion"]
+                                && (string?)e["Evidence"] == (string?)c["Evidence"] && ((string)c["Evidence"]!).Contains("총 3건"))), "missing coordinator diagnostics");
+                    }
                     if (mode == "disconnect" && turn == 2) return;
                     object decision = (mode, turn) switch
                     {
+                        ("receipt-ok" or "receipt-mismatch" or "receipt-revision", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] {
+                            new { id = "build-winui", kind = "command", method = BuildWinui }, new { id = "test-core", kind = "command", method = TestCore } }, report = "edit and verify", task = "write" },
+                        ("receipt-ok" or "receipt-mismatch" or "receipt-revision", 2) or ("receipt-revision", 3) =>
+                            new { action = "review", report = "verify both", task = "receipt-review" },
+                        ("receipt-mismatch", 3) or ("receipt-revision", 4) => new { action = "blocked", report = "Checked coordinator diagnostics" },
                         ("build-check" or "tampered-check", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = "cmd.exe /d /c verify.cmd" } }, report = "write and check", task = "write" },
                         ("build-check" or "tampered-check", 2) => new { action = "review", paths = new[] { "verify.cmd" }, report = "run verification", task = "build-check" },
+                        ("publish-only", 1) => new {action="review",report="실행 파일 게시",task="publish-only"},
                         ("root-check" or "root-change", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = ProjectBuild } }, report = "write and check", task = "write" },
                         ("root-check" or "root-change", 2) => new { action = "review", report = "check original project", task = "root-check" },
                         ("disconnect" or "weak", 1) => new { paths = new[] { "code.txt" }, criteria = new[] { new { id = "build", kind = "command", method = "dotnet build" }, new { id = "regression", kind = "command", method = "dotnet test" } }, action = "edit", report = "Implementation; build and regression tests required", task = "write" },
@@ -92,6 +195,7 @@ internal static class CompletionCases
             }
             return;
         }
+        VerifyReceipts();
         var previousMode = mode;
         var oldNeon = Environment.GetEnvironmentVariable("NEON_WORKBENCH_AGY");
         var oldWorker = Environment.GetEnvironmentVariable("NEON_WORKBENCH_CODEX");
@@ -104,11 +208,16 @@ internal static class CompletionCases
             using var db = new ConversationStore(Path.Combine(root, dir + "-state"));
             string project = Directory.CreateDirectory(Path.Combine(root, dir)).FullName;
             using var unrelated=new FileStream(Path.Combine(project,"unrelated.pak"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-            if(scenario is "root-check" or "root-change")
+            if(scenario is "root-check" or "root-change" or "publish-only")
             {
                 File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
                 File.WriteAllText(Path.Combine(project,"Dependency.cs"),"class Dependency {}");
                 File.WriteAllText(Path.Combine(project,"NuGet.Config"),"""<configuration><packageSources><clear /></packageSources></configuration>""");
+            }
+            if(scenario=="publish-only")
+            {
+                File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>""");
+                File.WriteAllText(Path.Combine(project,"Program.cs"),"""System.Console.WriteLine("published");""");
             }
             if (scenario is "build-check" or "tampered-check") File.WriteAllText(Path.Combine(project, "verify.cmd"), "@echo off\r\nmkdir bin\r\ncopy /y code.txt bin\\compiled.txt >nul\r\nexit /b %errorlevel%\r\n");
             var chat = db.Load().SingleOrDefault() ?? new Conversation { Project = project };
@@ -123,11 +232,73 @@ internal static class CompletionCases
                     invalidated=true;
                 }
             }
-            await new WorkbenchRunner().Run(chat, prompt, [], true, db.DirectoryPath, Save, timeout.Token);
+            var control = new RunControl();
+            void ChangeRevision(RunActivity activity)
+            {
+                if (!invalidated && chat.Messages.Any(m => m.IsReviewReport) && activity.Detail.Contains("명령 종료"))
+                {
+                    invalidated = true;
+                    control.Post("Recheck this revision.", []);
+                }
+            }
+            var activities = new List<RunActivity>();
+            await new WorkbenchRunner().Run(chat, prompt, [], true, db.DirectoryPath, Save, timeout.Token,
+                scenario == "receipt-revision" ? ChangeRevision : scenario == "weaken" ? activities.Add : null, control);
+            if (scenario == "weaken")
+            {
+                var judgment = activities.Where(a => a.Stage == "완료 기준 변경 검토").ToArray();
+                Assert(judgment.Select(a => a.Detail).SequenceEqual(["응답 수신 중", "응답 처리 중"]) &&
+                    judgment.All(a => a.Preview == "" && a.Thought == "") &&
+                    !JsonSerializer.Serialize(db.Load()).Contains("PRIVATE_"), "criteria judgment stream isolation");
+            }
             return db.Load().Single();
         }
         try
         {
+            var published=await Run("publish-only","publish-only","소스 변경 없이 실행 파일을 게시해 줘.");
+            string output=Directory.GetFiles(Path.Combine(root,"publish-only-state"),"fixture.exe",SearchOption.AllDirectories)
+                .Single(f=>Path.GetFileName(Path.GetDirectoryName(f))=="publish");
+            using(var app=Process.Start(new ProcessStartInfo(output){UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true})!)
+            {
+                Assert((await app.StandardOutput.ReadToEndAsync()).Trim()=="published","published executable did not run");
+                await app.WaitForExitAsync();
+                Assert(app.ExitCode==0 && published.Status=="완료" && !Directory.Exists(Path.Combine(published.Project,"bin")) &&
+                    !Directory.Exists(Path.Combine(published.Project,"obj")),"standalone publish dirtied the source or failed");
+            }
+            Console.WriteLine("PASS standalone review publishes a retained, runnable executable without source edits");
+            await ApprovalContextCases.Run(root);
+            foreach(bool allow in new[]{true,false})
+            {
+                await using var worker=new AstraTurn(root,_=>{},(_,_)=>{});
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var result=await worker.Run(root,"fixture-approval-"+(allow?"allow":"deny"),false,ModelChoice.DefaultWorker,[],timeout.Token,
+                    ask:(request,_)=>Task.FromResult(new PermissionAnswer(allow && request.Details.Contains("git status"),allow?null:"로컬 파일로 확인")));
+                Assert(allow?result.Report=="accept":result.Report.Contains("decline") && result.Report.Contains("로컬 파일로 확인"),"worker approval decision and denial feedback");
+            }
+            await using (var turn = new AstraTurn(root, _ => { }, (_, _) => { }))
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var result = await turn.Run(root, "receipt-review", false, ModelChoice.DefaultWorker, [], timeout.Token);
+                Assert(JsonNode.Parse(result.Report)?["report"]?.GetValue<string>() == "checked both" &&
+                    result.Commands.Count == 3 && result.Commands[0] is { Command: "git", Directory: null } &&
+                    result.Commands.Skip(1).All(r => r.Directory!.StartsWith("file:///") && r.ExitCode == 0), "malformed completion parsing");
+            }
+            foreach (string scenario in new[] { "receipt-ok", "receipt-mismatch", "receipt-revision" })
+            {
+                var chat = await Run(scenario, scenario, "Edit and verify both commands.");
+                var ledger = chat.Messages.Select(m => m.Run).OfType<RunLedger>().Single();
+                var checks = chat.Messages.Last(m => m.IsReviewReport).Checks!;
+                bool pass = scenario == "receipt-ok";
+                Assert(checks.Length == 2 && checks.All(c => c.Status == (pass ? "pass" : "unverified")) &&
+                    ledger.Closed == pass && (pass || chat.Messages.Any(m => m.Text.Contains("Checked coordinator diagnostics"))), scenario);
+                if (scenario == "receipt-revision")
+                    Assert(ledger.Evidence.Count == 0 && checks.All(c => c.Evidence.Contains("리비전")) &&
+                        chat.Messages.First(m => m.IsReviewReport).Checks!.All(c => c.Status == "pass"), "revision guard");
+                else
+                    Assert(checks.All(c => ledger.Evidence.Single(e => e.Id == c.Criterion).Evidence == c.Evidence &&
+                        (pass || c.Evidence.Contains("지정한 명령의 종료 기록 없음"))), "persisted diagnostics");
+                Console.WriteLine("PASS " + scenario);
+            }
             foreach (int assignments in new[] { 19, 24 })
             {
                 string dir = "previous-limit-" + assignments;

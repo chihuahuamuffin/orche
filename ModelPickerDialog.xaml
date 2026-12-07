@@ -12,6 +12,7 @@
       </Storyboard>
     </Grid.Resources>
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
@@ -24,11 +25,12 @@
         </FontIcon>
       </Button>
     </Grid>
-    <ComboBox Grid.Row="1" x:Name="CoordinatorPicker" Header="지휘 모델 · Antigravity" HorizontalAlignment="Stretch"/>
+    <ComboBox Grid.Row="1" x:Name="CoordinatorPicker" Header="지휘 모델" HorizontalAlignment="Stretch"/>
     <ComboBox Grid.Row="1" Grid.Column="1" x:Name="CoordinatorEffort" Header="추론 강도" AutomationProperties.Name="지휘 모델 추론 강도" HorizontalAlignment="Stretch"/>
     <ComboBox Grid.Row="2" x:Name="WorkerPicker" Header="작업·검증 모델 · Codex" HorizontalAlignment="Stretch"/>
     <ComboBox Grid.Row="2" Grid.Column="1" x:Name="WorkerEffort" Header="추론 강도" AutomationProperties.Name="작업·검증 모델 추론 강도" HorizontalAlignment="Stretch"/>
-    <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="CatalogStatus" Visibility="Collapsed" TextWrapping="Wrap"
+    <PasswordBox x:Name="ApiKey" Grid.Row="3" Grid.ColumnSpan="2" Visibility="Collapsed" Header="OpenAI API 키" PlaceholderText="저장된 키 또는 OPENAI_API_KEY 사용"/>
+    <TextBlock Grid.Row="4" Grid.ColumnSpan="2" x:Name="CatalogStatus" Visibility="Collapsed" TextWrapping="Wrap"
                FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
   </Grid>
 </ContentDialog>

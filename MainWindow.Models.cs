@@ -38,6 +38,12 @@ public sealed class SidebarEntry(Conversation chat) : System.ComponentModel.INot
 
 public sealed partial class MainWindow
 {
+    private const string KeyResource="Orche.OpenAI";
+    private static string? ReadApiKey()
+    {
+        try { var credential=new Windows.Security.Credentials.PasswordVault().Retrieve(KeyResource,"api"); credential.RetrievePassword(); return credential.Password; }
+        catch(System.Exception e) when(e.HResult==unchecked((int)0x80070490)) { return Environment.GetEnvironmentVariable("OPENAI_API_KEY"); }
+    }
     private ModelList? coordinatorCatalog, workerCatalog;
 
     private async void ChooseModels(object sender,RoutedEventArgs e)
@@ -54,6 +60,8 @@ public sealed partial class MainWindow
                 dialog.SelectedCoordinator is ModelChoice c && dialog.SelectedWorker is ModelChoice w)
             {
                 if(chat.Coordinator.Effort!=null && c.Effort==null)chat.RestoreCoordinatorDefault=true;
+                if(dialog.NewApiKey is string key)
+                    new Windows.Security.Credentials.PasswordVault().Add(new Windows.Security.Credentials.PasswordCredential(KeyResource,"api",key));
                 chat.Coordinator=c;chat.Worker=w;chat.UseProviderWorkerDefault=dialog.UseProviderWorkerDefault;
                 store.Save(chat);DrawCurrent();
             }

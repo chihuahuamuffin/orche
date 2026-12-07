@@ -41,26 +41,171 @@ public sealed class RunLedger
             {
                 observed = answer.Commands.LastOrDefault(r => SameDirectory(r.Directory, project) && MatchesCommand(r.Command, c.Method));
                 status = observed == null ? "unverified" : observed.ExitCode != 0 ? "fail" : check.Status;
-                evidence = observed == null ? "지정한 명령의 종료 기록 없음" : observed.Command + " · 종료 코드 " + observed.ExitCode;
+                evidence = observed == null ? MissingReceipt(answer.Commands, project, c.Method) : observed.Command + " · 종료 코드 " + observed.ExitCode;
             }
             Evidence.RemoveAll(e => e.Id == c.Id);
             Evidence.Add(new(c.Id, status, evidence, state, answer.Session, observed));
         }
     }
 
-    private static bool SameDirectory(string? actual, string expected) => actual != null &&
-        (Path.IsPathFullyQualified(actual) && Path.GetFullPath(actual).Equals(Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase));
+    private static bool TryNormalizeDirectory(string? raw, out string normalized)
+    {
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        try
+        {
+            string candidate = raw;
+            if (raw.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || !uri.IsFile ||
+                    !string.Equals(uri.Scheme, Uri.UriSchemeFile, StringComparison.OrdinalIgnoreCase) ||
+                    !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) ||
+                    raw.Contains('?') || raw.Contains('#')) return false;
+                candidate = uri.LocalPath;
+                // Windows exposes file://localhost/C:/... as \\localhost\C:\...
+                const string localhost = @"\\localhost\";
+                if (candidate.StartsWith(localhost, StringComparison.OrdinalIgnoreCase) &&
+                    Path.IsPathFullyQualified(candidate[localhost.Length..]))
+                    candidate = candidate[localhost.Length..];
+            }
+            if (!Path.IsPathFullyQualified(candidate) || candidate.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return false;
+            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SameDirectory(string? actual, string expected) =>
+        TryNormalizeDirectory(actual, out var a) && TryNormalizeDirectory(expected, out var b) &&
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static string MissingReceipt(List<CommandReceipt> receipts, string project, string method)
+    {
+        const string prefix = "지정한 명령의 종료 기록 없음";
+        if (receipts.Count == 0) return prefix + " (비교 가능한 명령 기록 0건)";
+        var tags = receipts.TakeLast(3).Select(r =>
+        {
+            string folder = string.IsNullOrWhiteSpace(r.Directory) ? "폴더 누락" :
+                !TryNormalizeDirectory(r.Directory, out _) ? "폴더 해석 불가" :
+                SameDirectory(r.Directory, project) ? "기대 폴더 일치" : "다른 폴더";
+            string exe = ExecutableName(r.Command.Trim(), out _);
+            if (exe.EndsWith(".exe", StringComparison.Ordinal)) exe = exe[..^4];
+            string label = exe is "powershell" or "pwsh" or "cmd" or "dotnet" or "git" or "node" or "npm" or "python" or "bash" or "sh" ? exe : "기타";
+            string match = MatchesCommand(r.Command, method) ? "명령 일치" : "명령 불일치";
+            return $"{label}/{folder}/{match}";
+        });
+        return $"{prefix} (총 {receipts.Count}건 · {string.Join(", ", tags)})";
+    }
+
+    private static string ExecutableName(string invocation, out int end)
+    {
+        end = 0;
+        if (invocation.Length == 0) return "";
+        int start = 0;
+        if (invocation[0] is '"' or '\'')
+        {
+            start = 1;
+            end = invocation.IndexOf(invocation[0], start);
+            if (end < 0) return "";
+        }
+        else while (end < invocation.Length && !char.IsWhiteSpace(invocation[end])) end++;
+        string path = invocation[start..end];
+        if (start != 0) end++;
+        if (end < invocation.Length && !char.IsWhiteSpace(invocation[end])) return "";
+        return Path.GetFileName(path).ToLowerInvariant();
+    }
 
     private static bool MatchesCommand(string actual, string expected)
     {
-        if (actual.Trim() == expected.Trim()) return true;
-        // Codex on Windows reports the shell invocation as well as its command.
-        int split = actual.IndexOf(" -Command ", StringComparison.OrdinalIgnoreCase);
-        if (split < 0) return false;
-        string shell = Path.GetFileNameWithoutExtension(actual[..split].Trim().Trim('"'));
-        if (!shell.Equals("powershell", StringComparison.OrdinalIgnoreCase) && !shell.Equals("pwsh", StringComparison.OrdinalIgnoreCase)) return false;
-        string body = actual[(split + 10)..].Trim();
-        if (body.Length >= 2 && body[0] == '"' && body[^1] == '"') body = body[1..^1];
-        return body == expected.Trim();
+        actual = actual.Trim();
+        expected = expected.Trim();
+        if (actual.Equals(expected, StringComparison.Ordinal)) return true;
+        if (!TryUnwrapPowerShell(actual, out string payload)) return false;
+        if (payload == expected) return true;
+        if (payload.Length < 2) return false;
+        if (payload[0] == '"' && payload[^1] == '"')
+            return payload[1..^1].Trim() == expected ||
+                ReadDoubleQuoted(payload, windows: true) == expected ||
+                ReadDoubleQuoted(payload, windows: false) == expected || ReadQuotedWord(payload) == expected;
+        return ReadQuotedWord(payload) == expected;
+    }
+
+    private static bool TryUnwrapPowerShell(string invocation, out string payload)
+    {
+        payload = "";
+        if (ExecutableName(invocation, out int i) is not ("powershell" or "powershell.exe" or "pwsh" or "pwsh.exe")) return false;
+        while (i < invocation.Length)
+        {
+            while (i < invocation.Length && char.IsWhiteSpace(invocation[i])) i++;
+            int start = i;
+            while (i < invocation.Length && !char.IsWhiteSpace(invocation[i])) i++;
+            switch (invocation[start..i].ToLowerInvariant())
+            {
+                case "-command":
+                    payload = invocation[i..].Trim();
+                    return payload.Length > 0;
+                case "-noprofile": case "-nologo": case "-noninteractive": continue;
+                default: return false;
+            }
+        }
+        return false;
+    }
+
+    private static string? ReadDoubleQuoted(string token, bool windows)
+    {
+        var result = new System.Text.StringBuilder();
+        for (int i = 1; i < token.Length;)
+        {
+            int start = i;
+            while (i < token.Length && token[i] == '\\') i++;
+            int slashes = i - start;
+            if (i == token.Length) return null;
+            char c = token[i++];
+            if (!windows && c == '\n')
+            {
+                result.Append('\\', slashes / 2);
+                if (slashes % 2 == 0) result.Append(c);
+                continue;
+            }
+            bool quote = c == '"';
+            result.Append('\\', quote ? slashes / 2 : windows ? slashes : c is '$' or '`' ? slashes / 2 : (slashes + 1) / 2);
+            if (quote && slashes % 2 == 0)
+            {
+                if (i == token.Length) return result.ToString();
+                if (!windows || token[i++] != '"') return null;
+            }
+            result.Append(c);
+        }
+        return null;
+    }
+
+    // Codex can render a single argv element as adjacent quoted segments.
+    private static string? ReadQuotedWord(string token)
+    {
+        var result = new System.Text.StringBuilder();
+        for (int i = 0; i < token.Length;)
+        {
+            char quote = token[i++];
+            if (quote == '\\' && i < token.Length && token[i] == '\'')
+            {
+                result.Append(token[i++]);
+                continue;
+            }
+            if (quote is not ('\'' or '"')) return null;
+            while (i < token.Length && token[i] != quote)
+            {
+                char c = token[i++];
+                if (quote == '"' && c == '\\' && i < token.Length && token[i] is ('"' or '\\' or '$' or '\u0060'))
+                    c = token[i++];
+                else if (quote == '"' && c is ('$' or '\u0060')) return null;
+                result.Append(c);
+            }
+            if (i == token.Length) return null;
+            i++;
+        }
+        return result.ToString();
     }
 }

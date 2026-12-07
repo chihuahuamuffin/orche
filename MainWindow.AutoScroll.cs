@@ -43,7 +43,7 @@ public sealed partial class MainWindow
         double distance=e.GetCurrentPoint(Surface).Position.Y-panOriginY;
         // Work in DIPs so the dead zone and speed feel the same at different display scales.
         double beyond=Math.Max(0,Math.Abs(distance)-7);
-        panSpeed=Math.CopySign(Math.Min(1900,4.5*Math.Pow(beyond,1.35)),distance);
+        panSpeed=Math.CopySign(4.5*Math.Pow(beyond,1.35),distance);
         if(beyond==0){panTimer.Stop();return;}
         if(!panTimer.IsRunning)
         {
