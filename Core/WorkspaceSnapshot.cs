@@ -12,6 +12,8 @@ public sealed class WorkspaceSnapshot
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> Infrastructure = new(Names) { ".git", ".hg", ".svn", ".vs", "node_modules" };
     private static readonly HashSet<string> UnityCache = new(Names) { "Library", "Temp", "Logs", "obj" };
+    internal static bool IsUnityProject(string root) => Directory.Exists(Path.Combine(root,"Assets")) && Directory.Exists(Path.Combine(root,"ProjectSettings"));
+    internal static bool IsUnityCache(string name) => UnityCache.Contains(name);
     private static readonly HashSet<string> SourceTypes=new(Names){
         ".cs",".cpp",".c",".h",".hpp",".py",".js",".ts",".jsx",".tsx",".xaml",".xml",".json",".md",".txt",
         ".yaml",".yml",".csproj",".props",".targets",".shader",".hlsl",".uxml",".uss",".lua",".java",".kt",".rs",".go",".ps1"};
@@ -64,7 +66,7 @@ public sealed class WorkspaceSnapshot
     {
         var result=new WorkspaceSnapshot();
         var timer=Stopwatch.StartNew();
-        bool unity=Directory.Exists(Path.Combine(root,"Assets")) && Directory.Exists(Path.Combine(root,"ProjectSettings"));
+        bool unity=IsUnityProject(root);
         var dirs=new Stack<DirectoryInfo>();
         dirs.Push(new DirectoryInfo(root));
         while(dirs.TryPop(out var dir))

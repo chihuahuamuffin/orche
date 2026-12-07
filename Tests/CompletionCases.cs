@@ -175,8 +175,8 @@ internal static class CompletionCases
                         ("build-check" or "tampered-check", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = "cmd.exe /d /c verify.cmd" } }, report = "write and check", task = "write" },
                         ("build-check" or "tampered-check", 2) => new { action = "review", paths = new[] { "verify.cmd" }, report = "run verification", task = "build-check" },
                         ("publish-only", 1) => new {action="review",report="실행 파일 게시",task="publish-only"},
-                        ("root-check" or "root-change", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = ProjectBuild } }, report = "write and check", task = "write" },
-                        ("root-check" or "root-change", 2) => new { action = "review", report = "check original project", task = "root-check" },
+                        ("root-check" or "unity-cache" or "root-change", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = ProjectBuild } }, report = "write and check", task = "write" },
+                        ("root-check" or "unity-cache" or "root-change", 2) => new { action = "review", report = "check original project", task = "root-check" },
                         ("disconnect" or "weak", 1) => new { paths = new[] { "code.txt" }, criteria = new[] { new { id = "build", kind = "command", method = "dotnet build" }, new { id = "regression", kind = "command", method = "dotnet test" } }, action = "edit", report = "Implementation; build and regression tests required", task = "write" },
                         ("weaken", 1) => new { action = "amend", criteria = new[] { new { id = "has_filename", kind = "review", method = "check filename" } }, reason = "Retry with easier checks", report = "Skip build" },
                         ("resume", 1) => new { action = "inspect", report = "Inspect", task = "inspect" },
@@ -208,12 +208,14 @@ internal static class CompletionCases
             using var db = new ConversationStore(Path.Combine(root, dir + "-state"));
             string project = Directory.CreateDirectory(Path.Combine(root, dir)).FullName;
             using var unrelated=new FileStream(Path.Combine(project,"unrelated.pak"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-            if(scenario is "root-check" or "root-change" or "publish-only")
+            if(scenario is "root-check" or "unity-cache" or "root-change" or "publish-only")
             {
                 File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
                 File.WriteAllText(Path.Combine(project,"Dependency.cs"),"class Dependency {}");
                 File.WriteAllText(Path.Combine(project,"NuGet.Config"),"""<configuration><packageSources><clear /></packageSources></configuration>""");
             }
+            if(scenario is "unity-cache" or "root-change")
+                foreach(string name in new[]{"Assets","ProjectSettings","Library","Temp"})Directory.CreateDirectory(Path.Combine(project,name));
             if(scenario=="publish-only")
             {
                 File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>""");
@@ -226,9 +228,11 @@ internal static class CompletionCases
             void Save(Conversation updated)
             {
                 db.Save(updated);
-                if(scenario=="root-change" && !invalidated && updated.Messages.LastOrDefault()?.IsReviewReport==true)
+                if((scenario is "root-change" or "unity-cache") && !invalidated && updated.Messages.LastOrDefault()?.IsReviewReport==true)
                 {
-                    File.WriteAllText(Path.Combine(project,"Dependency.cs"),"broken after review");
+                    if(scenario=="unity-cache")
+                        File.WriteAllText(Path.Combine(project,"Library","editor.cache"),"editor updated cache");
+                    else File.WriteAllText(Path.Combine(project,"Dependency.cs"),"broken after review");
                     invalidated=true;
                 }
             }
@@ -318,11 +322,11 @@ internal static class CompletionCases
                     $"Could not resume the saved ledger at 8 edits and {assignments} assignments: " + continued.Messages.Last().Text);
                 Console.WriteLine($"PASS persisted ledger resumes at 8 edits / {assignments} assignments and closes after independent verification");
             }
-            foreach (var scenario in new[] { "build-check", "tampered-check", "root-check", "root-change" })
+            foreach (var scenario in new[] { "build-check", "tampered-check", "root-check", "unity-cache", "root-change" })
             {
                 var build = await Run(scenario, scenario, "Write the change and verify it with verify.cmd.");
                 var proof = build.Messages.Select(m => m.Run).First(l => l != null)!.Evidence.Single();
-                Assert((build.Status == "완료") == (scenario is "build-check" or "root-check") && proof.Command?.ExitCode == 0 && !Directory.Exists(Path.Combine(build.Project, "bin")) && !Directory.Exists(Path.Combine(build.Project,"obj")) &&
+                Assert((build.Status == "완료") == (scenario is "build-check" or "root-check" or "unity-cache") && proof.Command?.ExitCode == 0 && !Directory.Exists(Path.Combine(build.Project, "bin")) && !Directory.Exists(Path.Combine(build.Project,"obj")) &&
                     File.ReadAllText(Path.Combine(build.Project, "code.txt")) == "changed", "isolated command validation failed: " + build.Messages.Last().Text);
                 Console.WriteLine("PASS independent verification " + scenario);
             }

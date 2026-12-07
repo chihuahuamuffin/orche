@@ -5,6 +5,8 @@ internal sealed class ProjectReviewWatch : IDisposable
 {
     private readonly FileSystemWatcher watcher;
     private readonly string? statePrefix;
+    private readonly string projectPath;
+    private readonly bool unity;
     private readonly string instance=Guid.NewGuid().ToString("N");
     private long revision;
     private Exception? failure;
@@ -13,7 +15,8 @@ internal sealed class ProjectReviewWatch : IDisposable
     {
         static string Prefix(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
         var statePath=Prefix(state);
-        var projectPath=Prefix(project);
+        projectPath=Prefix(project);
+        unity=WorkspaceSnapshot.IsUnityProject(project);
         if(statePath.Length>projectPath.Length && statePath.StartsWith(projectPath,StringComparison.OrdinalIgnoreCase))statePrefix=statePath;
         watcher=new FileSystemWatcher(project) {
             IncludeSubdirectories=true,
@@ -32,7 +35,15 @@ internal sealed class ProjectReviewWatch : IDisposable
         try {watcher.EnableRaisingEvents=true;}
         catch {watcher.Dispose();throw;}
     }
-    private bool Relevant(string path) => statePrefix==null || !path.StartsWith(statePrefix,StringComparison.OrdinalIgnoreCase);
+    private bool Relevant(string path)
+    {
+        if(statePrefix!=null && (path.StartsWith(statePrefix,StringComparison.OrdinalIgnoreCase) ||
+            path.Equals(Path.TrimEndingDirectorySeparator(statePrefix),StringComparison.OrdinalIgnoreCase)))return false;
+        if(!unity || !path.StartsWith(projectPath,StringComparison.OrdinalIgnoreCase))return true;
+        int end=path.IndexOf(Path.DirectorySeparatorChar,projectPath.Length);
+        string top=path[projectPath.Length..(end<0?path.Length:end)];
+        return !WorkspaceSnapshot.IsUnityCache(top);
+    }
     private void OnChange(object sender,FileSystemEventArgs e) {if(Relevant(e.FullPath))Interlocked.Increment(ref revision);}
     public string Stamp(string contents)
     {
