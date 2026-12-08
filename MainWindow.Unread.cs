@@ -13,11 +13,26 @@ public sealed partial class MainWindow
     private string? pendingScrollKey,unreadBoundaryKey;
     private double pendingTop;
 
+    private bool SourceVisible(Conversation child,ChatLine line) =>
+        current==child && IsForeground && lineViews.TryGetValue(line.NavigationKey,out var view) &&
+        view.IsLoaded && view.ActualHeight>0 && ViewTop(view)<ChatScroll.ViewportHeight && ViewTop(view)+view.ActualHeight>0;
+
+    private void ReadMirroredReports(Conversation child,IEnumerable<ChatLine> seen)
+    {
+        if(child.Board!=null || ManagerOf(child) is not {} pm)return;
+        var mirrors=pm.ReadReportsFrom(child.Id,seen);
+        if(mirrors.Length==0)return;
+        foreach(var mirror in mirrors)
+            ResultRead?.Invoke(TrayIcon.AlertTag(pm.Id,mirror.NavigationKey));
+        store.Save(pm);PmBadgeChanged?.Invoke();DrawList();
+    }
+
     private void MarkSessionRead(object sender,RoutedEventArgs args)
     {
         if(sender is not MenuFlyoutItem {Tag:Conversation chat})return;
         var unread=chat.Messages.Where(m=>m.PmUnread).ToArray();
         var sessionTag=chat.UnreadResultTag;
+        ReadMirroredReports(chat,chat.Messages);
         foreach(var line in unread)line.PmUnread=false;
         chat.UnreadResultTag=null;
         store.Save(chat);
@@ -97,9 +112,9 @@ public sealed partial class MainWindow
             view.ActualHeight>0 && (ViewTop(view)+view.ActualHeight<=0 || ViewTop(view)>=ChatScroll.ActualHeight));
     }
 
-    private void GoToUnreadOrLatest(object sender,RoutedEventArgs args)
+    private void GoToUnread(object sender,RoutedEventArgs args)
     {
-        if(NextUnreadOutsideView() is not {} next){GoToLatestMessage(sender,args);return;}
+        if(NextUnreadOutsideView() is not {} next)return;
         pendingScrollKey=next.NavigationKey;pendingTop=56;
         QueueTranscriptScroll();
     }

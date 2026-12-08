@@ -1,5 +1,9 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DataTemplate x:Key="LeaderRoleIcon">
+    <Path Width="15" Height="15" Stretch="Uniform" Fill="{ThemeResource StudioAccent}"
+          Data="M2,14 L5,10 L6.5,11.5 L3.5,15.5 Z M5.5,9.5 L14.5,1 L15,1.5 L7,11 Z"/>
+  </DataTemplate>
   <!-- Official Gemini app icon from gemini.google.com's gstatic favicon. -->
   <DataTemplate x:Key="GeminiLogo">
     <Image Source="ms-appx:///Assets/Gemini.png" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>

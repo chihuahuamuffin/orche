@@ -29,11 +29,15 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public string[]? PmSessionIds {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PmSourceTitle {get;init;}
+    public string? ApprovalReason {get;init;}
     public string? PmActorRole {get;init;}
     public WorkerPermission? PmOriginalRequest {get;init;}
+    public string? PmSourceMessageKey {get;init;}
     public string? PmReplyTo {get;init;}
     public string? PmEventKey {get;init;}
     public bool PmUnread {get;set;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SourceRead {get;set;}
     public DateTimeOffset? ReportUpdatedAt {get;init;}
     [System.Text.Json.Serialization.JsonIgnore]
     public string NavigationKey=>PmEventKey??("message/"+Time.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -80,6 +84,17 @@ public sealed class Conversation
     public string Project { get; set; } = "";
     public bool AutomaticRecoveryUsed {get;set;}
     public string? PmRunKey {get;set;}
+
+    public ChatLine[] ReadReportsFrom(string childId,IEnumerable<ChatLine> seen)
+    {
+        var keys=new HashSet<string>();
+        foreach(var line in seen){line.SourceRead=true;keys.Add(line.PmSourceMessageKey??line.NavigationKey);}
+        var mirrors=Messages.Where(m=>m.PmUnread && m.PmSessionIds?.Contains(childId)==true &&
+            m.PmSourceMessageKey!=null && keys.Contains(m.PmSourceMessageKey)).ToArray();
+        foreach(var mirror in mirrors)mirror.PmUnread=false;
+        if(mirrors.Length>0 && !Messages.Any(m=>m.PmUnread))UnreadResultTag=null;
+        return mirrors;
+    }
     public ProjectBoard? Board { get; set; }
     public string? ReconnectedFrom { get; set; }
     public string Title { get; set; } = "새 대화";

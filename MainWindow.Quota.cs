@@ -120,6 +120,25 @@ public sealed partial class MainWindow
     private void DrawQuota()
     {
         var leader=current?.Coordinator;
+        var warning="";
+        if(leader!=null && leader.Provider!="OpenAI API")
+        {
+            var provider=leader.Provider=="Codex"?QuotaProvider.Codex:QuotaProvider.Antigravity;
+            var snapshot=quotaSnapshots.GetValueOrDefault(provider);
+            string id=provider==QuotaProvider.Codex?leader.Id["codex:".Length..]:leader.Id;
+            if(snapshot?.ForModel(provider,id) is {} group)
+            {
+                var now=DateTimeOffset.Now;
+                var empty=QuotaFormatting.OrderedWindows(group)
+                    .Where(w=>w.RemainingPercent==0 && (w.ResetsAt==null || w.ResetsAt>now))
+                    .Select(w=>QuotaFormatting.WindowLabel(w.Period)+" 잔여 0%"+
+                        (w.ResetsAt is {} reset?$" ({reset.ToLocalTime():MM.dd HH:mm} 초기화 예정)":"")).ToArray();
+                if(empty.Length>0)
+                    warning=$"지휘 모델 {leader.Name} · {string.Join(" · ",empty)} · {snapshot.CheckedAt.ToLocalTime():MM.dd HH:mm} 조회";
+            }
+        }
+        LeaderQuotaWarning.Text=warning;
+        LeaderQuotaWarning.Visibility=ToVisibility(warning.Length>0);
         var gemini=QuotaDisplay(QuotaProvider.Antigravity,"gemini","Gemini");
         var codex=QuotaDisplay(QuotaProvider.Codex,"codex","Codex");
         if(!gemini.Equals(GeminiQuotaRow.Content))GeminiQuotaRow.Content=gemini;

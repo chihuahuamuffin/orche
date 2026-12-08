@@ -27,7 +27,8 @@ internal static class QuotaCases
         {
             string[] expected=legacy?["--print","/usage","--output-format","json"]:["usage","--json"];
             if(!args.SequenceEqual(expected))throw new Exception("unexpected Antigravity request");
-            Console.WriteLine(File.Exists(Path.Combine(directory,"fail-gemini"))?"{}":Gemini);return;
+            Console.WriteLine(File.Exists(Path.Combine(directory,"fail-gemini"))?"{}":
+                File.Exists(Path.Combine(directory,"empty-weekly"))?Gemini.Replace("0.94","0").Replace("2026-12-09T05:15:24Z","2099-12-09T05:15:24Z"):Gemini);return;
         }
         while(Console.ReadLine() is string line)
         {

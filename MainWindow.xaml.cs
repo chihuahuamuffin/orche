@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Window
     private bool exitRequested;
     private bool composingText,enterCommittedComposition;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer draftTimer;
-    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer activityTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer activityTimer, messageClock;
     private ChatLine? selectedWorker, inspectedRequest;
     private int detailMode;
     private bool detailsOpen, sidebarOpen=true, ready, followLatest=true, populatingTurns;
@@ -61,6 +61,9 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        messageClock=DispatcherQueue.CreateTimer();
+        messageClock.IsRepeating=false;
+        messageClock.Tick+=(_,_)=>RefreshMessageTimes();
         panTimer=DispatcherQueue.CreateTimer();
         panTimer.Interval=TimeSpan.FromMilliseconds(16);
         panTimer.Tick+=(_,_)=>ScrollPan();
@@ -112,13 +115,15 @@ public sealed partial class MainWindow : Window
         };
         Composer.PreviewKeyUp+=(_,e)=>{if(e.Key==VirtualKey.Enter || e.OriginalKey==VirtualKey.Enter)enterCommittedComposition=false;};
         Composer.LostFocus+=(_,_)=>{composingText=false;enterCommittedComposition=false;};
+        Composer.Paste+=PasteText;
         Composer.PreviewKeyDown+=ComposerEnter;
         Composer.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler(InputKey),true);
         Surface.PreviewKeyDown+=WindowShortcut;
-        Activated+=(_,e)=>{if(e.WindowActivationState==WindowActivationState.Deactivated){StopPan();HideIndexCard();}else QueueTranscriptScroll();};
+        Activated+=(_,e)=>{if(e.WindowActivationState==WindowActivationState.Deactivated){StopPan();HideIndexCard();}else {RefreshMessageTimes();QueueTranscriptScroll();}};
         Closed+=OnClosed;
         ready=true;
-        Surface.Loaded+=(_,_)=>{LayoutPanels();ScheduleQuota();RecoverPmBoards();foreach(var child in interrupted.Where(c=>c.Board==null))FinishPmTask(child);StartPmClock();};
+        ChatScroll.SizeChanged+=(_,_)=>QueueTranscriptScroll();
+        Surface.Loaded+=(_,_)=>{LayoutPanels();QueueTranscriptScroll();ScheduleQuota();RecoverPmBoards();foreach(var child in interrupted.Where(c=>c.Board==null))FinishPmTask(child);StartPmClock();};
         WorkspaceGrid.SizeChanged+=(_,_)=>LayoutPanels();
         var args=Environment.GetCommandLineArgs();
         int i=Array.IndexOf(args,"--project");
@@ -144,7 +149,7 @@ public sealed partial class MainWindow : Window
     private void OnClosed(object sender,WindowEventArgs e)
     {
         StopPan();
-        closing=true;pmClock?.Stop();progressLifetime.Cancel();quotaTimer.Stop();quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
+        closing=true;messageClock.Stop();pmClock?.Stop();progressLifetime.Cancel();quotaTimer.Stop();quotaRequest?.Cancel();draftTimer.Stop();activityTimer.Stop();
         if(current!=null)store.Save(current);
         foreach(var (chat,run) in runs.ToArray())
         {
@@ -400,7 +405,7 @@ public sealed partial class MainWindow : Window
         run.Activity=update;
         if(detailChanged && current?.Board!=null)DrawPmBoard();
         run.ActivityReceived=System.Diagnostics.Stopwatch.GetTimestamp();
-        if(update.Speaker!=run.Chat.Coordinator)run.Thought="";
+        if(update.WorkerStage)run.Thought="";
         else if(update.ProgressNote?.ReadableText is {Length:>0} readable)run.Thought=readable;
         run.Preview=update.Preview??"";
         if(update.ProgressNote is { Translating:false, Failed:false } note)
@@ -457,12 +462,16 @@ public sealed partial class MainWindow : Window
         }
         if(!activityTimer.IsRunning)activityTimer.Start();
         bool stopping=run!.Cancellation.IsCancellationRequested;
-        var logo=stopping?null:SpeakerLogo(activity!.Speaker,"",activity.Speaker==current!.Worker);
+        string role=activity!.WorkerStage?"워커":run.Chat.Board!=null?"프로젝트 PM":"세션 리더";
+        if(LiveRole.Tag as string!=role){LiveRole.Tag=role;LiveRole.Content=RoleMark(role);}
+        LiveRole.Visibility=ToVisibility(!stopping);
+        var logo=stopping?null:SpeakerLogo(activity.Speaker,"",activity.WorkerStage);
         if(LiveLogo.ContentTemplate!=logo)LiveLogo.ContentTemplate=logo;
         LiveLogo.Visibility=ToVisibility(logo!=null);
         LiveStage.Text=stopping?"중지 처리 중":run.Preview.Length>0?$"{activity!.Speaker?.Name??"지휘 모델"} · 작성 중":activity!.Stage;
+        if(!stopping && run.Preview.Length==0 && !activity.WorkerStage && activity.Detail=="작업 보고 전달")LiveStage.Text=activity.Speaker?.Name+" · 워커 보고 검토 중";
         var detail=run.Preview.Length>0?run.Preview:run.Thought;
-        if(detail.Length==0 && activity!.Speaker!=run.Chat.Coordinator)detail=activity.Detail;
+        if(detail.Length==0 && activity!.WorkerStage)detail=activity.Detail;
         int lastParagraph=detail.LastIndexOf("\n\n",StringComparison.Ordinal);
         LiveDetail.Text=stopping?"실행을 정리하고 있습니다":lastParagraph<0?detail:detail[(lastParagraph+2)..];
         LiveDetail.Visibility=ToVisibility(LiveDetail.Text.Length>0);
@@ -524,6 +533,7 @@ public sealed partial class MainWindow : Window
                 c.Messages.Add(new("나","추가 지시",prompt,Files:files){InputId=u.Id,RunId=c.Messages.LastOrDefault(m=>m.IsRequest)?.RunId});
                 c.Draft="";c.DraftFiles.Clear();store.Save(c);
             }))return;
+            if(scheduled==null)RecordDirectInstruction(c,prompt);
             run.Thought=run.Preview="";UpdateLivePreview();
             painting=true;Composer.Text="";painting=false;DrawCurrent();return;
         }
@@ -534,6 +544,7 @@ public sealed partial class MainWindow : Window
             {
                 task.UserInstruction=task.UserInstruction==null?prompt:task.UserInstruction+"\n\n"+prompt;
                 task.UserFiles=task.UserFiles.Concat(files).DistinctBy(f=>f.Path,StringComparer.OrdinalIgnoreCase).ToArray();
+                RecordDirectInstruction(c,prompt);
             }
             managed.Manager.Board!.Resume(task);
             if(resume)QueueResumeReply(managed.Manager,task,c);
@@ -549,7 +560,10 @@ public sealed partial class MainWindow : Window
         }
         if(c.Board==null && ManagerOf(c) is {} supervisor && supervisor.Board!.Watch.Incidents.Remove(c.Id))
             store.Save(supervisor);
+        if(scheduled==null && !resume)RecordDirectInstruction(c,prompt);
         var resumeManager=c.Board==null?ManagerOf(c):null;
+        bool waited=assignment?.WaitedForSlot==true;
+        if(assignment!=null)assignment.WaitedForSlot=false;
         var parent=assignment?.ResumeReplyTo??((userResume || resumeFrom!=null) && resumeManager!=null?StoppedReport(resumeManager,c):null);
         if(!recovering || parent!=null || c.PmRunKey==null)c.PmRunKey=Guid.NewGuid().ToString("N");
         if(!resume && userInstruction==null)c.Draft=prompt;
@@ -560,8 +574,11 @@ public sealed partial class MainWindow : Window
         {
             if(assignment!=null)assignment.ResumeReplyTo=null;
             store.Save(c);
-            ReportChild(resumeManager,c,parent+"/resume","작업 재개","사용자의 요청으로 실행을 시작했습니다.",replyTo:parent);
+            ReportChild(resumeManager,c,parent+"/resume","작업 재개","사용자의 요청으로 실행을 시작했습니다.",replyTo:parent,unread:waited);
         }
+        if(parent==null && resumeManager!=null && (waited || userResume || resumeFrom!=null))
+            ReportChild(resumeManager,c,RunReportKey(c)+"/start",waited?"작업 시작":"작업 재개",waited?"대기하던 작업이 실행을 시작했습니다.":"사용자의 요청으로 실행을 시작했습니다.",unread:waited);
+        if(assignment!=null && resumeManager!=null)store.Save(resumeManager);
         if(c==current){draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;}
         // Clear only the submitted draft; new text typed while the run is active stays with its conversation.
         if(!resume && userInstruction==null && c==current){painting=true;Composer.Text="";painting=false;}
@@ -573,14 +590,14 @@ public sealed partial class MainWindow : Window
                 if(!DispatcherQueue.HasThreadAccess){DispatcherQueue.TryEnqueue(()=>Changed(t));return;}
                 if(closing || run.Cancellation.IsCancellationRequested ||
                     !runs.TryGetValue(run.Chat,out var active) || !ReferenceEquals(active,run))return;
-                if(t!=current || !IsForeground || !followTranscriptEnd || t.Board!=null && pmPage!=PmPage.Chat)
+                bool outside=t!=current || !IsForeground || !followTranscriptEnd || t.Board!=null && pmPage!=PmPage.Chat;
+                foreach(var line in t.Messages.Skip(observedMessages))
                 {
-                    foreach(var line in t.Messages.Skip(observedMessages))
-                    {
-                        if(line.Author=="나" || TranscriptPresentation.IsWorkerReport(line) || line.PmEventKey!=null)continue;
-                        if(line.Model!=t.Coordinator && !TranscriptPresentation.IsRuntimeOutcome(line))continue;
-                        line.PmUnread=true;t.UnreadResultTag??=NewResultTag();
-                    }
+                    if(line.Author=="나" || TranscriptPresentation.IsWorkerReport(line) || line.PmEventKey!=null)continue;
+                    bool mirrored=t.Board==null && (line.PmSourceMessageKey!=null || TranscriptPresentation.IsOutcome(line));
+                    if(!outside && !mirrored)continue;
+                    if(!mirrored && line.Model!=t.Coordinator && !TranscriptPresentation.IsRuntimeOutcome(line))continue;
+                    line.PmUnread=true;t.UnreadResultTag??=NewResultTag();
                 }
                 if(t.Board!=null && t.Messages.Skip(observedMessages).Any(m=>m.PmUnread))PmBadgeChanged?.Invoke();
                 observedMessages=t.Messages.Count;
@@ -603,7 +620,7 @@ public sealed partial class MainWindow : Window
             if(!closing && !exitRequested && !run.Cancellation.IsCancellationRequested && (c.Status is ("완료" or "실패" or "미해결") || c.Messages.LastOrDefault()?.Kind=="크레딧 소진"))
             {
                 background=!IsForeground;
-                if(background || c!=current || !followTranscriptEnd || c.Board!=null && pmPage!=PmPage.Chat)
+                if(background || c!=current || !followTranscriptEnd || c.Board!=null && pmPage!=PmPage.Chat || c.Messages.LastOrDefault() is {} last && !last.SourceRead && !SourceVisible(c,last))
                 {
                     c.UnreadResultTag??=NewResultTag();
                     if(c.Messages.LastOrDefault() is {} result)result.PmUnread=true;
@@ -617,7 +634,8 @@ public sealed partial class MainWindow : Window
             else
             {
                 DrawList();if(c==current)DrawCurrent();
-                if(background && c.Board!=null && c.Status is ("실패" or "미해결"))BackgroundResult?.Invoke(c);
+                if(background && c.Board!=null && c.Messages.LastOrDefault() is {} pmResult &&
+                    (pmResult.Notification?.Question is {Length:>0} || pmResult.Kind=="크레딧 소진"))BackgroundResult?.Invoke(c);
                 if(c.Messages.LastOrDefault() is {} answer && TranscriptPresentation.IsCoordinatorOutcome(answer) && c.Status is ("완료" or "미해결"))
                     _=Suggest(c,false,c.Messages.LastOrDefault(m=>m.Author=="나")?.Text??prompt,answer);
             }
@@ -644,6 +662,7 @@ public sealed partial class MainWindow : Window
                 double top=view.TransformToVisual(ChatScroll).TransformPoint(new Windows.Foundation.Point()).Y;
                 if(top>=ChatScroll.ActualHeight || top+view.ActualHeight<=0)continue;
                 line.PmUnread=false;changed=true;
+                ReadMirroredReports(current,[line]);
                 ResultRead?.Invoke(TrayIcon.AlertTag(current.Id,line.NavigationKey));
             }
             if(changed){store.Save(current);if(current.Board!=null)PmBadgeChanged?.Invoke();UpdateLatestButton();}
@@ -711,6 +730,30 @@ public sealed partial class MainWindow : Window
             return;
         }
         await Send();
+    }
+
+    private async void PasteText(object sender,TextControlPasteEventArgs e)
+    {
+        if(current is not {} target)return;
+        try
+        {
+            var data=Clipboard.GetContent();
+            if(!data.Contains(StandardDataFormats.Text) || data.Contains(StandardDataFormats.Bitmap) ||
+                data.Contains(StandardDataFormats.StorageItems))return;
+            // Decide before the native paste event returns so short pastes retain selection and undo.
+            var text=System.Windows.Forms.Clipboard.GetText();
+            if(!TextAttachment.ShouldAttach(text))return;
+            e.Handled=true;
+            if(!importingFiles.Add(target)){Notify("첨부를 저장하는 중입니다. 잠시 후 다시 붙여넣으세요.");return;}
+            Controls();
+            try
+            {
+                using var input=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+                await SaveAttachment(target,"붙여넣은 텍스트.txt",input);
+            }
+            finally{importingFiles.Remove(target);Controls();}
+        }
+        catch(Exception ex){Notify(ex.Message);}
     }
 
     private async void InputKey(object sender,KeyRoutedEventArgs e)
@@ -785,8 +828,32 @@ public sealed partial class MainWindow : Window
             }
             else if(f.Mime=="text/plain")
             {
-                using var reader=File.OpenText(f.Path);var buffer=new char[4096];var n=await reader.ReadBlockAsync(buffer);
-                display=new ScrollViewer{Content=Text(new string(buffer,0,n),13),MaxHeight=380};
+                var text=await File.ReadAllTextAsync(f.Path);
+                var page=1;
+                var pages=TextAttachment.PageCount(text);
+                var body=Text("",13);
+                body.IsTextSelectionEnabled=true;
+                var scroll=new ScrollViewer{Content=body,MaxHeight=380};
+                var panel=new StackPanel{Spacing=6};
+                panel.Children.Add(scroll);
+                var count=Text("",12);
+                var previous=new Button{Content="이전"};
+                var next=new Button{Content="다음"};
+                void ShowPage()
+                {
+                    body.Text=TextAttachment.Page(text,page);
+                    scroll.ChangeView(null,0,null,true);
+                    count.Text=$"{page} / {pages}";
+                    previous.IsEnabled=page>1;next.IsEnabled=page<pages;
+                }
+                if(pages>1)
+                {
+                    var nav=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
+                    previous.Click+=(_,_)=>{page--;ShowPage();};next.Click+=(_,_)=>{page++;ShowPage();};
+                    nav.Children.Add(previous);nav.Children.Add(count);nav.Children.Add(next);panel.Children.Add(nav);
+                }
+                ShowPage();
+                display=panel;
             }
             else display=Text(f.Name+" · "+new FileInfo(f.Path).Length+" bytes");
             var dlg=new ContentDialog{XamlRoot=Surface.XamlRoot,Title=f.Name,Content=display,CloseButtonText="닫기",SecondaryButtonText=draft?"첨부 제거":""};

@@ -50,12 +50,19 @@ function CheckFinal{
     $card=Id WorkerSummary
     $pattern=$card.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     if($pattern.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Collapsed){throw 'Final worker record should start collapsed'}
-    $pattern.Expand()
+    if(!(Names 'WorkerSummary' | Where-Object {$_ -match 'Astra|Sol'})){throw 'collapsed worker model missing'}
+    WaitFor 'worker card expanded' {
+        try {
+            $fold=(Id WorkerSummary).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if($fold.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Collapsed){$fold.Expand()}
+            $true
+        }catch{$false}
+    }
     foreach($name in 'alpha','gamma','beta'){
         $pattern=if($name -eq 'beta'){'beta*실패 보고 보기'}else{$name+'*보고 보기'}
         $body=if($name -eq 'beta'){'beta failure'}else{'evidence-'+$name}
         WaitFor "expanded report link $name" {Button Transcript $pattern}
-        Click (Button Transcript $pattern)
+        WaitFor "open report $name" {try {Click (Button Transcript $pattern);$true}catch{$false}}
         WaitFor "selected report $name opened" {(Names DetailScroll) -match ([regex]::Escape($body))}
     }
 }
@@ -74,8 +81,14 @@ try{
     WaitFor 'early report body in details' {(Names DetailScroll) -contains 'evidence-alpha'}
     Release 'release'
     CheckFinal
+    $savedTitle=(Id ChatTitle).Current.Name
     StopFixture
     Boot
+    if((Id ChatTitle).Current.Name -ne $savedTitle){
+        $row=(Id ThreadList).FindAll($scope,[Windows.Automation.PropertyCondition]::new($type::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)) |
+            Where-Object {$_.Current.Name -eq $savedTitle -or $_.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($type::NameProperty,$savedTitle))} | Select-Object -First 1
+        $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
     CheckFinal
     Write-Output 'PASS early worker result, parallel session details, success and failure drill-down, coordinator judgment and saved chat'
 }finally{Release 'release';StopFixture}

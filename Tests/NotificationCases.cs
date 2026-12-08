@@ -34,6 +34,15 @@ internal static class NotificationCases
         Expect(Report("직접 답변","자료를 확인했습니다."),"자료를 확인했습니다.","화면.png","자료를 확인했습니다.");
         Ask(new string('가',62)+"🎵 더 긴 질문");
         Expect(Report("직접 답변","답"),"답",new string('가',62)+"…","답");
+        var source=Report("최종 보고","검증 완료");
+        var mirror=new ChatLine("실행기","완료","검증 완료"){PmSourceMessageKey=source.NavigationKey,PmSessionIds=[chat.Id],PmUnread=true};
+        var other=mirror with {PmSessionIds=["another-child"]};
+        var pm=new Conversation{Messages=[mirror,other],UnreadResultTag="pending"};
+        pm.ReadReportsFrom(chat.Id,[source]);
+        if(mirror.PmUnread || !source.SourceRead || !other.PmUnread || pm.UnreadResultTag==null)throw new Exception("원본에서 읽은 결과만 해제해야 합니다.");
+        pm.ReadReportsFrom("another-child",[source]);
+        if(pm.UnreadResultTag!=null)throw new Exception("마지막 PM 배지가 남았습니다.");
+        Console.WriteLine("PASS matching child report clears its PM mirror and preserves unrelated badges");
         Console.WriteLine("PASS notification titles use the latest request, decision questions and grounded report previews");
     }
 }

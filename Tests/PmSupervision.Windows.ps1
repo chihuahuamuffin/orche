@@ -15,6 +15,8 @@ param(
     [switch] $InterruptedOnly,
     [switch] $UnreadNavigationOnly,
     [switch] $MarkReadOnly,
+    [switch] $MirrorOnly,
+    [switch] $DirectActionOnly,
     [switch] $CombinedOnly,
     [switch] $ReportOnly
 )
@@ -25,7 +27,7 @@ $project=[IO.Directory]::CreateDirectory((Join-Path $root 'project')).FullName
 $fixture=(Resolve-Path -LiteralPath $FixturePath).Path
 $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $AppPath).Path)
 $start.UseShellExecute=$false
-$start.WindowStyle=if($EventOnly -or $MarkReadOnly){[Diagnostics.ProcessWindowStyle]::Normal}else{[Diagnostics.ProcessWindowStyle]::Hidden}
+$start.WindowStyle=if($EventOnly -or $MarkReadOnly -or $MirrorOnly){[Diagnostics.ProcessWindowStyle]::Normal}else{[Diagnostics.ProcessWindowStyle]::Hidden}
 $start.ArgumentList.Add('--project');$start.ArgumentList.Add($project)
 $start.Environment['NEON_WORKBENCH_STATE']=Join-Path $root 'state'
 $start.Environment['NEON_WORKBENCH_AGY']=$start.Environment['NEON_WORKBENCH_CODEX']=$fixture
@@ -54,9 +56,22 @@ function WaitFor($label,[scriptblock]$condition){
     }while($clock.Elapsed.TotalSeconds -lt 15)
     throw "Failed: $label ($root)"
 }
+function EventKey($kind,$read){
+    $check=[Diagnostics.ProcessStartInfo]::new($fixture)
+    $check.CreateNoWindow=$true
+    $check.UseShellExecute=$false
+    $check.RedirectStandardOutput=$check.RedirectStandardError=$true
+    foreach($arg in '--pm-event-state',(Join-Path $root 'state'),$kind,$read){$check.ArgumentList.Add($arg)}
+    $proc=[Diagnostics.Process]::Start($check)
+    $key=$proc.StandardOutput.ReadToEnd().Trim()
+    $proc.WaitForExit()
+    if($proc.ExitCode -eq 0){$key}
+    $proc.Dispose()
+}
 function RingCount{
     (ById 'ThreadList').FindAll($scope,[Windows.Automation.PropertyCondition]::new($type::AutomationIdProperty,'SessionActivityRing')).Count
 }
+if($MirrorOnly){& $fixture --mirror-fixture (Join-Path $root 'state') $project}
 if($UnreadNavigationOnly -or $MarkReadOnly){
     & $fixture --unread-nav-fixture (Join-Path $root 'state') $project
     if($LASTEXITCODE){throw 'unread navigation fixture failed'}
@@ -77,14 +92,18 @@ try{
     $window=$type::FromHandle($instance.MainWindowHandle)
     WaitFor 'composer' {ById 'Composer'}
 
-    if($MarkReadOnly){
-        # Keep the PM off screen while clearing its unread reports from the sidebar.
-        Click (ByName 'project 새 대화')
-        WaitFor 'other session open' {(ById 'ChatTitle').Current.Name -ne '프로젝트 PM'}
-        $row=(ById 'ThreadList').FindFirst($scope,[Windows.Automation.PropertyCondition]::new($type::NameProperty,'프로젝트 PM'))
-        $rect=$row.Current.BoundingRectangle
-        if(!$row -or $rect.Width -lt 1){throw 'PM sidebar row missing'}
-        Write-Output ("Sidebar PM bounds: "+$rect)
+    if($DirectActionOnly){
+        SetDraft '세 가지 가설을 조사해줘.'
+        Click (ById 'SendButton')
+        WaitFor 'own instruction recorded quietly' {EventKey '사용자 지시' 'read'}
+        Click (ById 'StopButton')
+        WaitFor 'own stop recorded quietly' {EventKey '사용자 중지' 'read'}
+        Click (ByName '작업 재개')
+        WaitFor 'immediate resume recorded quietly' {EventKey '작업 재개' 'read'}
+        Write-Output 'PASS direct instruction, stop and immediate resume remain audit-only'
+        return
+    }
+    if($MirrorOnly -or $MarkReadOnly){
         Add-Type @'
 using System;
 using System.Drawing;
@@ -97,7 +116,7 @@ public class RowMenuTest {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
-    public static void Open(IntPtr window, int x, int y) {
+    public static void Open(IntPtr window, int x, int y, bool contextMenu=true) {
         GetCursorPos(out var old);
         try {
             SetWindowPos(window,(IntPtr)(-1),0,0,0,0,3);
@@ -107,12 +126,29 @@ public class RowMenuTest {
             System.Threading.Thread.Sleep(120);
             GetCursorPos(out var actual);
             if(actual!=new Point(x,y))throw new Exception("Pointer did not reach PM row: "+actual);
-            mouse_event(8,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(100);
-            mouse_event(16,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(350);
+            mouse_event(contextMenu?8u:2u,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(100);
+            mouse_event(contextMenu?16u:4u,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(350);
         } finally {SetCursorPos(old.X,old.Y);}
     }
 }
 '@
+    }
+    if($MirrorOnly){
+        WaitFor 'source conversation displayed' {(ById 'ChatTitle').Current.Name -eq '스크롤 검증'}
+        $point=(ById 'Composer').Current.BoundingRectangle
+        [RowMenuTest]::Open($instance.MainWindowHandle,[int]($point.Left+12),[int]($point.Top+10),$false)
+        WaitFor 'source seen clears matching PM report only' {(EventKey '작업 완료' 'read') -and (EventKey '독립 보고' 'unread')}
+        Write-Output 'PASS reading the child report clears its PM mirror and preserves unrelated unread reports'
+        return
+    }
+    if($MarkReadOnly){
+        # Keep the PM off screen while clearing its unread reports from the sidebar.
+        Click (ByName 'project 새 대화')
+        WaitFor 'other session open' {(ById 'ChatTitle').Current.Name -ne '프로젝트 PM'}
+        $row=(ById 'ThreadList').FindFirst($scope,[Windows.Automation.PropertyCondition]::new($type::NameProperty,'프로젝트 PM'))
+        $rect=$row.Current.BoundingRectangle
+        if(!$row -or $rect.Width -lt 1){throw 'PM sidebar row missing'}
+        Write-Output ("Sidebar PM bounds: "+$rect)
         [RowMenuTest]::Open($instance.MainWindowHandle,[int]($rect.Left+5),[int]($rect.Top+$rect.Height/2))
         $menuCondition=[Windows.Automation.AndCondition]::new(
             [Windows.Automation.PropertyCondition]::new($type::ProcessIdProperty,$instance.Id),
@@ -134,20 +170,28 @@ public class RowMenuTest {
             $offset=$item.Current.BoundingRectangle.Top-(ById 'ChatScroll').Current.BoundingRectangle.Top
             return $offset -ge 0 -and $offset -lt 160 -and !$item.Current.IsOffscreen
         }
-        WaitFor 'first unread in viewport' {AtReadingPosition '완료 · 진척 보고 20'}
+        WaitFor 'first unread in viewport' {AtReadingPosition '진척 보고 20'}
         WaitFor 'boundary visible' {$line=ByName '여기부터 새 메시지';$line -and !$line.Current.IsOffscreen}
-        $before=(ByName '완료 · 진척 보고 20').Current.BoundingRectangle.Top
+        $before=(ByName '진척 보고 20').Current.BoundingRectangle.Top
         WaitFor 'scheduled report appended while reading' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '*스크롤 유지 확인*'}}
-        WaitFor 'same reading position after append' {[Math]::Abs((ByName '완료 · 진척 보고 20').Current.BoundingRectangle.Top-$before) -lt 3}
+        WaitFor 'same reading position after append' {[Math]::Abs((ByName '진척 보고 20').Current.BoundingRectangle.Top-$before) -lt 3}
+        WaitFor 'independent latest and unread actions' {(ById 'LatestMessageButton') -and (ById 'UnreadMessageButton')}
         Click (ById 'LatestMessageButton')
-        WaitFor 'next updated report in viewport' {AtReadingPosition '완료 · 진척 보고 60'}
+        WaitFor 'latest skips outstanding unread and reaches bottom' {
+            (ById 'ChatScroll').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern).Current.VerticalScrollPercent -ge 99.99
+        }
+        # A background window may still count the first report as unread.
+        Click (ById 'UnreadMessageButton')
+        WaitFor 'jumped back to an unread report' {(AtReadingPosition '진척 보고 20') -or (AtReadingPosition '진척 보고 60')}
+        if(AtReadingPosition '진척 보고 20'){Click (ById 'UnreadMessageButton')}
+        WaitFor 'next updated report in viewport' {AtReadingPosition '진척 보고 60'}
         WaitFor 'update marker visible' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '업데이트됨 · *' -and !$_.Current.IsOffscreen}}
         Write-Output 'PASS first unread viewport, divider, next unread jump and inline update label'
         return
     }
     if($InterruptedOnly){
         Click (ByName '프로젝트 PM 열기')
-        WaitFor 'PM reports recovered interruption' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '완료 · *복구 확인 완료*'}}
+        WaitFor 'PM reports recovered interruption' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '*복구 확인 완료*'}}
         $key=& $fixture --pm-event-state (Join-Path $root 'state') '작업 완료' 'read' 2>$null
         if($key -ne 'interrupted-test-run'){$key=& $fixture --pm-event-state (Join-Path $root 'state') '작업 완료' 'unread'}
         if($key -ne 'interrupted-test-run'){throw 'completion did not update interrupted run'}
@@ -159,8 +203,14 @@ public class RowMenuTest {
         Click (ById 'SendButton')
         WaitFor 'pending permission' {ByName '거절'}
         WaitFor 'leader alternative applied' {(ById 'ChatStatus').Current.Name -eq '완료'}
+        WaitFor 'child leader decision and copy button' {(ByName 'Gemini 4 Neon') -and (ByName '세션 리더') -and (ById 'CopyApprovalReason')}
+        Click (ById 'CopyApprovalReason')
+        $childReason=Get-Clipboard -Raw
+        if([string]::IsNullOrWhiteSpace($childReason)){throw 'empty decision reason'}
         Click (ByName '프로젝트 PM 열기')
-        WaitFor 'leader identified in PM report' {ByName 'Gemini 4 Neon · 세션 리더'}
+        WaitFor 'leader identified in PM report' {(ByName 'Gemini 4 Neon') -and (ByName '세션 리더')}
+        Click (ById 'CopyApprovalReason')
+        WaitFor 'same reason copied in PM and child' {(Get-Clipboard -Raw) -ceq $childReason}
         $original=ByName '원래 승인 요청'
         $original.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         WaitFor 'original command visible' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '*"command"*'}}
@@ -173,18 +223,6 @@ public class RowMenuTest {
         SetDraft '위임동작테스트'
         Click (ById 'SendButton')
         WaitFor 'approval available' {ByName '거절'}
-        function EventKey($kind,$read){
-            $check=[Diagnostics.ProcessStartInfo]::new($fixture)
-            $check.CreateNoWindow=$true
-            $check.UseShellExecute=$false
-            $check.RedirectStandardOutput=$check.RedirectStandardError=$true
-            foreach($arg in '--pm-event-state',(Join-Path $root 'state'),$kind,$read){$check.ArgumentList.Add($arg)}
-            $proc=[Diagnostics.Process]::Start($check)
-            $key=$proc.StandardOutput.ReadToEnd().Trim()
-            $proc.WaitForExit()
-            if($proc.ExitCode -eq 0){$key}
-            $proc.Dispose()
-        }
         WaitFor 'approval immediately reported unread' {EventKey '승인 대기' 'unread'}
         $initial=EventKey '승인 대기' 'unread'
         Click (ByName '프로젝트 PM 열기')
@@ -197,7 +235,7 @@ public class RowMenuTest {
         SetDraft '앞으로 이런 건 알아서 승인해'
         Click (ById 'SendButton')
         WaitFor 'decision updated original report' {((EventKey 'PM 승인' 'read') -eq $initial) -or ((EventKey 'PM 승인' 'unread') -eq $initial)}
-        WaitFor 'PM decision role' {ByName 'Gemini 4 Neon · 프로젝트 PM'}
+        WaitFor 'PM decision role' {(ByName 'Gemini 4 Neon') -and (ByName '프로젝트 PM')}
         WaitFor 'original request retained' {ByName '원래 승인 요청'}
         Write-Output "PASS pending report, activation-dependent read state ($expected), original report updated on PM approval"
         return
@@ -208,7 +246,7 @@ public class RowMenuTest {
         WaitFor 'ordinary conversation completed' {(ById 'ChatStatus').Current.Name -eq '완료'}
         $childTitle=(ById 'ChatTitle').Current.Name
         Click (ByName '프로젝트 PM 열기')
-        WaitFor 'completion includes result excerpt' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '완료 · *복구 확인 완료*'}}
+        WaitFor 'completion includes result excerpt' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '*복구 확인 완료*'}}
         Click (ByName ($childTitle+' 세션 열기'))
         WaitFor 'completion opens original session' {(ById 'ChatTitle').Current.Name -eq $childTitle -and (ByName '복구 확인 완료')}
         Write-Output 'PASS ordinary session reports completion before first PM visit and inline link opens source'
@@ -252,16 +290,20 @@ public class RowMenuTest {
         Click (ByName '프로젝트 PM 열기')
         Click (ById 'PmBoardTab')
         Click (ByName '팝업 미종료 원인 파악 재개')
+        WaitFor 'own resume is recorded without unread' {EventKey '재개 대기' 'read'}
         Click (ById 'PmChatTab')
         WaitFor 'resume reply linked to interrupted report' {
             $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '↳ 작업 중단*팝업 미종료*'}
         }
         $quote=ById 'PmReplyQuote'
         if($quote.Current.BoundingRectangle.Width -le 280){throw 'reply quote still width-capped'}
-        WaitFor 'queued reply'  {ByName '재개 대기 · 팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'}
+        WaitFor 'queued reply'  {ByName '팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'}
+        Click (ById 'PmBoardTab')
         [IO.File]::WriteAllText((Join-Path $root 'release'),'')
-        WaitFor 'started reply'  {ByName '작업 재개 · 팝업 미종료 원인 파악 · 사용자의 요청으로 실행을 시작했습니다.'}
-        if(ByName '재개 대기 · 팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'){throw 'obsolete queue reply remained'}
+        WaitFor 'delayed start is unread' {EventKey '작업 재개' 'unread'}
+        Click (ById 'PmChatTab')
+        WaitFor 'started reply'  {ByName '팝업 미종료 원인 파악 · 사용자의 요청으로 실행을 시작했습니다.'}
+        if(ByName '팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'){throw 'obsolete queue reply remained'}
         Write-Output 'PASS child resume updates a reply to the original interrupted report'
         return
     }

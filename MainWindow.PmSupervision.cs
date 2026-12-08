@@ -267,7 +267,7 @@ public sealed partial class MainWindow
                         ReportChild(pm,child,live.Kind=="승인 대기"?key:RunReportKey(child),"확인 필요",live.Kind+" · "+w.Report,true,live.Kind=="승인 대기");
                 }
             w.ReportSessionIds=incidents.Values.Select(i=>i.ChatId).Distinct().ToArray();
-            if(incidents.Count==0)RecordPmReport(pm,w.Report,true,w.ReportSessionIds,system:true);store.Save(pm);
+            if(incidents.Count==0)RecordPmReport(pm,w.Report,ex is CreditExhaustedException,w.ReportSessionIds,system:true);store.Save(pm);
         }
         catch(Exception) when(closing || exitRequested){}
         finally{pmChecks.Remove(pm.Id);if(!closing && !exitRequested){DrawList();if(current==pm)DrawCurrent();}}

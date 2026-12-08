@@ -28,6 +28,18 @@ if(args.FirstOrDefault() is "acp" or "exec")
     return;
 }
 
+if(args is ["--mirror-fixture",var mirrorState,var mirrorProject])
+{
+    using var db=new ConversationStore(mirrorState);
+    var pm=new Conversation{Project=mirrorProject,Title="프로젝트 PM",Board=new(),UnreadResultTag="pm"};
+    pm.Board.Watch.Events=false;pm.Board.Watch.ChecksPerDay=0;
+    var child=new Conversation{Project=mirrorProject,Title="스크롤 검증",Status="완료",UnreadResultTag="child"};
+    var result=new ChatLine("실행기","작업 완료","스크롤 검증 결과"){PmUnread=true};
+    child.Messages.Add(result);
+    pm.Messages.Add(new("실행기","작업 완료",result.Text){Time=result.Time.AddSeconds(-2),PmSessionIds=[child.Id],PmSourceMessageKey=result.NavigationKey,PmEventKey="mirror",PmUnread=true});
+    pm.Messages.Add(new("실행기","독립 보고","별도 작업의 결과"){Time=result.Time.AddSeconds(-1),PmEventKey="other",PmUnread=true});
+    db.Save(pm);db.Save(child);return;
+}
 if(args is ["--unread-nav-fixture",var navState,var navProject])
 {
     using var db=new ConversationStore(navState);
@@ -36,7 +48,7 @@ if(args is ["--unread-nav-fixture",var navState,var navProject])
     pm.Board.Watch.Reports.Add(new("scheduled-test","스크롤 유지 확인",pm.Id,DateTimeOffset.Now.AddSeconds(9)));
     var start=DateTimeOffset.Now.AddHours(-2);
     for(int i=0;i<80;i++)
-        pm.Messages.Add(new("실행기","작업 완료","진척 보고 "+i){
+        pm.Messages.Add(new("실행기","작업 완료","진척 보고 "+i+(i==79?"\n"+string.Join("\n",Enumerable.Repeat("마지막 보고의 상세",100)):"")){
             Time=start.AddMinutes(i),PmEventKey="test-report-"+i,PmUnread=i is 20 or 60,
             ReportUpdatedAt=i==60?DateTimeOffset.Now:null});
     db.Save(pm);return;
@@ -133,6 +145,12 @@ Environment.SetEnvironmentVariable("P4PORT","127.0.0.1:1");
 var root=Directory.CreateTempSubdirectory("workbench-diff-").FullName;
 try
 {
+    if(args is ["--text-attachment"])
+    {
+        using var pasteStore=new ConversationStore(Path.Combine(root,"state"));
+        await LeaderCases.VerifyAttachment(root,pasteStore);
+        return;
+    }
     var file=Path.Combine(root,"modified.cs");
     await File.WriteAllTextAsync(file,"my unsaved local edit\nfirst\nkeep\nold");
     var unchanged=Path.Combine(root,"user-only.txt");

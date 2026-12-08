@@ -76,6 +76,13 @@ public static class TranscriptPresentation
             return new("실행 중단", "지휘 모델 응답 형식을 해석하지 못해 진행이 중단되었습니다. 직전까지 반영된 변경은 유지되며, 이어서 다시 요청할 수 있습니다.", raw);
 
         var title = DisplayKind(line);
+        const string unresolved="미해결 검증 기준: ";
+        if(line.Kind=="미해결 보고" && raw.StartsWith(unresolved,StringComparison.Ordinal))
+            return new("검증 확인 필요","완료 처리에 필요한 검증이 남아 있습니다.\n"+raw[unresolved.Length..],raw);
+        if(line.Kind=="오류" && raw.Contains("Antigravity session/prompt:",StringComparison.Ordinal) &&
+            Regex.IsMatch(raw,@"(?i)quota[_ -]*(?:exceeded|exhausted)|exhausted.{0,40}quota|usage limit reached"))
+            return new("지휘 모델 사용 한도","Antigravity가 지휘 모델의 사용 한도 도달을 보고했습니다. 한도가 초기화되면 재개하거나 지휘 모델을 변경하세요.",raw);
+
         if (line.Kind == "미해결 보고")
             return new(title, "요청을 마무리하기 전에 실행이 중단되었습니다. 상세 내용을 확인하고 이어서 요청할 수 있습니다.", raw);
 

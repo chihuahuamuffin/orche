@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace LocalWorkbench.Core;
 
-public sealed record RunActivity(string Stage, string Detail, long Started, ModelChoice? Speaker=null, string Preview = "", string Thought = "", CoordinatorProgress? ProgressNote = null);
+public sealed record RunActivity(string Stage, string Detail, long Started, ModelChoice? Speaker=null, string Preview = "", string Thought = "", CoordinatorProgress? ProgressNote = null,bool WorkerStage=false);
 
 public sealed class WorkbenchRunner
 {
@@ -17,7 +17,7 @@ public sealed class WorkbenchRunner
         readKey=readApiKey??(()=>Environment.GetEnvironmentVariable("OPENAI_API_KEY"));apiHttp=http;
     }
     private sealed record PlannedTask(string Title, string Action, string Task, string[]? Paths, bool Optional = false, string? Effort = null, bool Moonshot = false, string? Model = null, bool KeepOutput = false);
-    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false, JsonElement Notification = default, string? Model = null,HandoffEdit[]? NoteOps=null,string? Query=null,string? CommitMessage=null,bool KeepOutput=false,int? DelayMinutes=null);
+    private sealed record Decision(string Action, string Report, string? Task, string? Title, PlannedTask[]? Tasks, string[]? ProposalIds, string[]? Paths, CompletionCriterion[]? Criteria, string? Reason = null, string? Effort = null, bool Moonshot = false, bool HasEffortInstruction = false, JsonElement Notification = default, string? Model = null,HandoffEdit[]? NoteOps=null,string? Query=null,string? CommitMessage=null,bool KeepOutput=false,int? DelayMinutes=null,int? Page=null);
     private static string Phase(string action) => action switch { "edit" => "구현", "review" => "검증", _ => "조사" };
     private static WorkerRun[] Jobs(Decision d) => d.Action switch
     {
@@ -78,9 +78,9 @@ public sealed class WorkbenchRunner
             activity = activity with { Detail = detail };
             progress?.Invoke(activity);
         }
-        void Begin(string label, string detail, ModelChoice model)
+        void Begin(string label, string detail, ModelChoice model,bool workerStage=false)
         {
-            activity = new(label, detail, Stopwatch.GetTimestamp(), model);
+            activity = new(label, detail, Stopwatch.GetTimestamp(), model,WorkerStage:workerStage);
             progress?.Invoke(activity);
         }
         if (chat.Messages.Count == 0 && !chat.TitleManuallySet)
@@ -89,9 +89,9 @@ public sealed class WorkbenchRunner
             chat.Title = title[..Math.Min(42, title.Length)];
         }
         void Add(string author, string kind, string text, string? session = null, ModelChoice? model = null, ReportPreview? notification = null,
-            string? assignment = null, string? workerTitle = null, string[]? pmSessions = null)
+            string? assignment = null, string? workerTitle = null, string[]? pmSessions = null, string? role = null, string? approvalReason = null,string? sourceKey=null)
         {
-            chat.Messages.Add(new(author, kind, text, session) { Model = model, Notification = notification, Assignment = assignment, WorkerTitle = workerTitle, PmSessionIds = pmSessions }); changed(chat);
+            chat.Messages.Add(new(author, kind, text, session) { Model = model, Notification = notification, Assignment = assignment, WorkerTitle = workerTitle, PmSessionIds = pmSessions, PmActorRole = role, ApprovalReason = approvalReason,PmSourceMessageKey=sourceKey }); changed(chat);
         }
         var priorStatus = chat.Status;
         var previousProject = chat.ReconnectedFrom;
@@ -163,6 +163,7 @@ public sealed class WorkbenchRunner
                 예: "noteOps":[{"op":"upsert","scope":"project","id":"win-lock","text":"관찰과 근거"}]. 전역은 여러 프로젝트에 공통인 환경 정보만 scope=global로 기록하세요.
                 기존 항목은 전달된 Version을 version에 그대로 넣어 제자리 수정하거나 op=delete로 삭제하세요. 해결·반증·중복이면 삭제할 수 있습니다. 단순 열람으로 갱신하지 마세요.
                 ID는 64자 이내 문자·숫자·하이픈·밑줄, 본문은 500자 이내. 14일이 지난 항목은 기본 표시에서 빠집니다.
+                긴 텍스트 첨부의 다른 쪽이 필요하면 {"action":"read_attachment","query":"첨부 ID","page":2,"report":"조회 목적"}을 보내세요. page는 1부터 시작합니다. 마지막 쪽은 첨부에 적힌 전체 쪽수입니다.
                 오래된 근거가 필요하면 {"action":"search_notes","query":"단일 검색어","report":"검색 목적"}을 보내세요. 작업 수행이나 권한 승인의 근거로 노트를 사용하지 마세요.
                 """;
             string? noteFeedback=null;
@@ -360,6 +361,16 @@ public sealed class WorkbenchRunner
             long answeredRevision=0;
             bool PlanChanged(long since)=>control.Revision>since &&
                 (control.HasInput || userUpdates.Any(u=>u.Revision>since && !neutralInputs.Contains(u.Revision)));
+            async Task<(string? Content,string? Error)> ReadAttachment(Decision decision)
+            {
+                var file=AllFiles().Concat(chat.Messages.Where(m=>m.IsRequest || m.InputId!=null).SelectMany(m=>m.Files??[]))
+                    .FirstOrDefault(f=>f.Mime.StartsWith("text/",StringComparison.Ordinal) && Path.GetFileName(f.Path)==decision.Query);
+                if(file==null)return (null,"이 대화에 첨부된 텍스트 파일의 ID를 지정하세요.");
+                var text=await File.ReadAllTextAsync(file.Path,ct);
+                int pages=TextAttachment.PageCount(text),page=decision.Page!.Value;
+                return page>pages?(null,$"첨부는 {pages}쪽입니다."):
+                    ($"첨부 자료 {file.Name} ({page}/{pages}쪽)\n"+TextAttachment.Page(text,page),null);
+            }
             async Task ConsiderActive(List<WorkerRun> jobs,Action<WorkerRun,string,Attachment[]> start)
             {
                 var fresh = AcceptInput(true);
@@ -374,7 +385,7 @@ public sealed class WorkbenchRunner
                 if (active.Length == 0 && questions.Length==0) return;
                 long version = control.Revision;
                 var note = string.Join("\n", observations);
-                var prompt = "ORCHE_ACTIVE_TURNS\n"+CoordinatorGuidance.Judgment+"\n기존 워커는 계속 실행됩니다. 아래 사용자 메시지를 일반 대화로 받아 직접 한국어로 답하세요. 판단 근거를 위해 필요하면 별도의 읽기 전용 세션을 위임하거나 기존 워커에게 지시할 수 있습니다. " +
+                var prompt = "ORCHE_ACTIVE_TURNS\n"+CoordinatorGuidance.Judgment+"\n기존 워커는 계속 실행됩니다. 긴 첨부는 read_attachment(query=첨부 ID, page=쪽 번호, report=조회 목적)로 조회할 수 있습니다. 아래 사용자 메시지를 일반 대화로 받아 직접 한국어로 답하세요. 판단 근거를 위해 필요하면 별도의 읽기 전용 세션을 위임하거나 기존 워커에게 지시할 수 있습니다. " +
                     """도구 요청은 JSON 하나 또는 설명 다음의 ```orche 블록에 넣으세요. {"action":"steer","workerId":"대상 id","message":"지시","report":"사용자에게 설명"} 또는 {"action":"inspect","title":"검토 제목","task":"검토할 구체적 질문","effort":"지원 강도","report":"검토 이유"}입니다. 사용자 질문에는 답을 주세요. 자동 보고에 별도 조치가 없으면 {"action":"continue"}입니다.""" +
                     "\n작업 모델이 지원하는 추론 강도: "+routing.Options+routing.ModelInstructions+"\n기존 목표: " + (ledger?.Goal ?? message) + "\n워커 보고:\n" + note +
                     "\n새 사용자 메시지(수신 순서):\n"+string.Join("\n\n",questions.Select(u=>u.Text))+
@@ -385,7 +396,21 @@ public sealed class WorkbenchRunner
                 try
                 {
                     progress?.Invoke(adjustment);
-                    rawAction = await PromptDecision(prompt, AllFiles(), version, adjustment, requiredAction: "steer", conversation: parsed);
+                    IReadOnlyList<Attachment> promptFiles=AllFiles();
+                    string pagePrompt=prompt;
+                    while(true)
+                    {
+                        parsed=new CoordinatorReply();
+                        rawAction=await PromptDecision(pagePrompt,promptFiles,version,adjustment,requiredAction:"steer",conversation:parsed);
+                        if(version!=control.Revision)return;
+                        var lookup=new CoordinatorReply();
+                        lookup.Append(rawAction);
+                        var (_,tool)=lookup.Finish(rawAction);
+                        if(tool==null || Parse(tool,null) is not {Action:"read_attachment"} read)break;
+                        var result=await ReadAttachment(read);
+                        pagePrompt=prompt+"\n"+(result.Content??result.Error);
+                        promptFiles=[];
+                    }
                 }
                 finally { progress?.Invoke(activity); }
                 ct.ThrowIfCancellationRequested();
@@ -552,6 +577,16 @@ public sealed class WorkbenchRunner
                             var missing = ledger.Missing(reviewWatch?.Stamp(fingerprint) ?? fingerprint).ToArray();
                             if (missing.Length > 0) invalid = "현재 파일에서 확인해야 할 기준: " + string.Join(", ", missing);
                         }
+                    }
+                }
+                if(invalid==null && d!.Action=="read_attachment")
+                {
+                    var result=await ReadAttachment(d);
+                    if(result.Content==null)invalid=result.Error;
+                    else
+                    {
+                        next=instructions+"\n현재 사용자 요청: "+message+"\n"+result.Content;
+                        continue;
                     }
                 }
                 if (invalid==null && d!.Action=="search_notes")
@@ -764,7 +799,7 @@ public sealed class WorkbenchRunner
                             if (jobs[i].Action == "review" && ledger.Criteria.Length > 0)
                                 briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. command는 정확한 명령을 프로젝트 루트에서 실행하세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
                         }
-                        Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기",worker);
+                        Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기",jobs[0].AssignedModel??worker,workerStage:true);
                         var runningJobs=jobs.ToList();
                         var signaledFailures=new HashSet<(string Worker,string Signature)>();
                         Action<WorkerRun,string,Attachment[]> start=null!;
@@ -797,12 +832,16 @@ public sealed class WorkbenchRunner
                                 string signature=ConversationStore.CaseSignature(job.Action,permission.Request);
                                 if(ev.Resolution!=null)
                                 {
-                                    string alternative=permission.PmFeedback??(ev.Resolution=="대안 선택"?permission.Alternative.Task.Result??"":"");
+                                    string alternative=permission.Decision?.Feedback??"";
                                     noteStore.ObserveCase(chat.Project,ledger.Id,job.Id,signature,ev.Resolution,alternative,permission.Strategy);
                                     Observe(job,signature+" · "+ev.Resolution+" "+alternative);
-                                    if(ev.Resolution=="PM 자동 승인")Add("프로젝트 PM","자동 승인",job.Title+" · "+alternative);
-                                    if(ev.Resolution=="PM 대안 전달")Add("프로젝트 PM","권한 요청 조정",job.Title+" · "+alternative);
-                                    if(ev.Resolution=="대안 선택")Add(coordinator.Name,"권한 요청 조정",job.Title+" · "+alternative,neon.SessionId,coordinator);
+                                    if(permission.Decision is {} answer && (answer.FromProjectManager || answer.FromLeader))
+                                    {
+                                        var speaker=answer.FromProjectManager?answer.DecisionModel:coordinator;
+                                        var role=answer.FromProjectManager?"프로젝트 PM":"세션 리더";
+                                        Add(speaker?.Name??role,answer.Approved?"자동 승인":"권한 요청 조정",job.Title+" · "+answer.Description,
+                                            answer.FromLeader?neon.SessionId:null,speaker,role:role,approvalReason:answer.Description,sourceKey:permission.Request.Id);
+                                    }
                                     continue;
                                 }
                                 Observe(job,"권한 요청 · "+signature);
@@ -1010,6 +1049,7 @@ public sealed class WorkbenchRunner
                 "schedule_report" when !string.IsNullOrWhiteSpace(d.Title) && !string.IsNullOrWhiteSpace(d.Query) && (d.DelayMinutes==null || d.DelayMinutes>0) => d,
                 "duty" when !string.IsNullOrWhiteSpace(d.Title) && !string.IsNullOrWhiteSpace(d.Task) => d,
                 "resume_session" when !string.IsNullOrWhiteSpace(d.Query) => d,
+                "read_attachment" when d.Page is >0 && !string.IsNullOrWhiteSpace(d.Query) => d,
                 "search_notes" => d,
                 "reply" when string.IsNullOrWhiteSpace(d.Task) => d,
                 "finish" or "blocked" or "discard" or "defer" or "supersede" or "amend" => d,

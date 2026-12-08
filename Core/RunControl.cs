@@ -8,7 +8,17 @@ public sealed record WorkerPermission(string Worker,string Kind,string Directory
 {
     public string Id {get;init;}=Guid.NewGuid().ToString("N");
 }
-public sealed record PermissionAnswer(bool Approved,string? Feedback=null,bool FromProjectManager=false,bool FromLeader=false,ModelChoice? DecisionModel=null,string? Reason=null);
+public sealed record PermissionAnswer(bool Approved,string? Feedback=null,bool FromProjectManager=false,bool FromLeader=false,ModelChoice? DecisionModel=null,string? Reason=null)
+{
+    public string Description
+    {
+        get
+        {
+            var detail=Feedback??(Approved?"사용자가 요청을 승인했습니다.":"사용자가 요청을 거절했습니다.");
+            return string.IsNullOrWhiteSpace(Reason) || Reason==detail ? detail : Reason+"\n"+detail;
+        }
+    }
+}
 public sealed class RunControl
 {
     private readonly object gate = new();

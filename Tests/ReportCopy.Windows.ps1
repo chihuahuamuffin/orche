@@ -1,5 +1,5 @@
 # Run under PowerShell -STA with a published app and the local test provider.
-param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld,[switch]$LayoutOnly)
+param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld,[switch]$LayoutOnly,[switch]$LongPaste,[switch]$MessageTime,[switch]$LimitNotice)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 # OLE clipboard proxies may lose their contents as soon as the app takes ownership.
@@ -59,6 +59,21 @@ $doc=@{Id='copy';Title='블록 복사';Status='완료';Project=$project;Messages
     @{Author='나';Kind='요청';Text='보고'}
     @{Author='Neon';Kind='최종 보고';Text=$folded}
 )}
+if($LimitNotice){
+    [IO.File]::WriteAllText((Join-Path $root 'empty-weekly'),'')
+    $doc.Messages+=@{Author='실행기';Kind='오류';Text="지휘 단계에서 중단했습니다.`nAntigravity session/prompt: quota exceeded"}
+    $doc.Messages+=@{Author='실행기';Kind='미해결 보고';Text='미해결 검증 기준: build-assembly-csharp, hierarchy-virtualization-review'}
+}
+if($MessageTime){
+    $now=[DateTimeOffset]::Now
+    $created=$now.AddHours(-3)
+    $doc.Messages=@(
+        @{Author='나';Kind='요청';Text='작성 시각 확인';Time=$now.AddMinutes(-3).ToString('o')}
+        @{Author='Neon';Kind='직접 답변';Text='갱신된 답변';Time=$created.ToString('o');ReportUpdatedAt=$now.ToString('o')}
+        @{Author='Neon';Kind='직접 답변';Text='한 시간 경계';Time=$now.AddMinutes(-60).AddSeconds(15).ToString('o')}
+        @{Author='Neon';Kind='직접 답변';Text='어제 답변';Time=$now.AddDays(-1).ToString('o')}
+    )
+}
 if($LayoutOnly){
     $longCell='줄이 바뀌어도 같은 셀에서 계속 읽을 수 있습니다. '*9
     $longItem='여러 줄에 걸쳐 읽는 번호 목록입니다. '*10
@@ -88,7 +103,7 @@ with sqlite3.connect(p/'state'/'workbench.db') as db:
 if($LASTEXITCODE){throw 'fixture preparation failed'}
 $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $AppPath).Path)
 $start.UseShellExecute=$false
-$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+$start.WindowStyle=if($LongPaste){'Normal'}else{'Hidden'}
 $start.ArgumentList.Add('--project');$start.ArgumentList.Add($project)
 $start.Environment['NEON_WORKBENCH_STATE']=$state
 $start.Environment['NEON_WORKBENCH_AGY']=$start.Environment['NEON_WORKBENCH_CODEX']=(Resolve-Path $FixturePath).Path
@@ -116,6 +131,88 @@ try{
     $window=$type::FromHandle($instance.MainWindowHandle)
     WaitFor { FindName $window '응답 전문 복사' } 'whole response copy'
     $main=@(FindId $window 'Transcript')[0]
+    if($LimitNotice){
+        WaitFor {(@(FindId $window 'LeaderQuotaWarning')[0]).Current.Name -like '*주간 잔여 0%*초기화 예정*'} 'selected leader exhausted window'
+        WaitFor {(FindName $main '검증 확인 필요') -and (FindName $main "완료 처리에 필요한 검증이 남아 있습니다.`nbuild-assembly-csharp, hierarchy-virtualization-review")} 'actual finish gate visible'
+        WaitFor {FindName $main '지휘 모델 사용 한도'} 'provider quota error visible'
+        Write-Output 'PASS separate leader quota warning and specific verification gate in the WinUI chat'
+        return
+    }
+    if($MessageTime){
+        $createdLabel=if($created.Date -eq $now.Date){$created.ToString('HH:mm')}else{'어제 '+$created.ToString('HH:mm')}
+        WaitFor {(FindName $main $createdLabel) -and (FindName $main ('업데이트됨 · '+$now.ToString('HH:mm'))) -and (FindName $main '· 방금')} 'creation and update timestamps'
+        if(!(FindName $main ('어제 '+$now.ToString('HH:mm')))){throw 'missing previous-day label'}
+        WaitFor {FindName $main '· 59분 전'} 'recent timestamp'
+        $deadline=[DateTimeOffset]::Now.AddSeconds(20)
+        while((FindName $main '· 59분 전') -and [DateTimeOffset]::Now -lt $deadline){Start-Sleep -Milliseconds 200}
+        if(FindName $main '· 59분 전'){throw 'relative timestamp remained after one hour'}
+        Write-Output 'PASS message timestamp, separate updated timestamp, yesterday and live expiry at 60 minutes'
+        return
+    }
+    if($LongPaste){
+        $owner=[Windows.Forms.Form]::new()
+        $oldClipboard=[ReportTestClipboard]::new($owner.Handle)
+        $composer=@(FindId $window 'Composer')[0]
+        $value=$composer.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $value.SetValue('끝에서 찾을 값은?')
+        if(!(New-Object -ComObject WScript.Shell).AppActivate($instance.Id)){throw 'fixture window not activated'}
+        $composer.SetFocus()
+        $pasteText=('가'*24000)+'END-PACKET'
+        [Windows.Forms.Clipboard]::SetText($pasteText)
+        $rect=$composer.Current.BoundingRectangle
+        Add-Type @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+public class PasteMenuTest {
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd,uint type);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    public static void Open(IntPtr window, int x, int y,bool context) {
+        GetCursorPos(out var old);
+        try {
+            SetWindowPos(window,(IntPtr)(-1),0,0,0,0,3);
+            SetForegroundWindow(window);
+            if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=window)throw new Exception("Wrong test window");
+            if(!SetCursorPos(x,y))throw new Exception("Cannot position test pointer");
+            System.Threading.Thread.Sleep(120);
+            GetCursorPos(out var actual);
+            if(actual!=new Point(x,y))throw new Exception("Pointer did not reach PM row: "+actual);
+            mouse_event(context?8u:2u,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(100);
+            mouse_event(context?16u:4u,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(350);
+        } finally {SetCursorPos(old.X,old.Y);}
+    }
+}
+'@
+        [PasteMenuTest]::Open($instance.MainWindowHandle,[int]($rect.Left+20),[int]($rect.Top+$rect.Height/2),$true)
+        WaitFor {
+            $nodes=$type::RootElement.FindAll($scope,[Windows.Automation.PropertyCondition]::new($type::ProcessIdProperty,$instance.Id))
+            $script:pasteItem=$nodes | Where-Object {$_.Current.Name -match '^(붙여넣기|Paste)(\s|$)' -and $_.Current.IsEnabled} | Select-Object -First 1
+            $script:pasteItem
+        } 'native paste command'
+        Click $script:pasteItem
+        WaitFor {FindName $window '붙여넣은 텍스트.txt'} 'attachment chip'
+        if($value.Current.Value -cne '끝에서 찾을 값은?'){throw 'draft overwritten'}
+        Click (FindName $window '붙여넣은 텍스트.txt')
+        WaitFor {FindName $window '다음'} 'preview pagination'
+        Click (FindName $window '다음')
+        WaitFor {FindName $window 'END-PACKET'} 'last page of original'
+        Click (FindName $window '첨부 제거')
+        WaitFor {!(FindName $window '붙여넣은 텍스트.txt')} 'removed attachment'
+        $pasteText=(1..80 | ForEach-Object {'줄'}) -join "`r`n"
+        [Windows.Forms.Clipboard]::SetText($pasteText)
+        $rect=$composer.Current.BoundingRectangle
+        [PasteMenuTest]::Open($instance.MainWindowHandle,[int]($rect.Left+20),[int]($rect.Top+$rect.Height/2),$false)
+        [Windows.Forms.SendKeys]::SendWait('^v')
+        WaitFor {FindName $window '붙여넣은 텍스트.txt'} 'Ctrl+V at 80 lines'
+        if($value.Current.Value -cne '끝에서 찾을 값은?'){throw '80-line paste overwrote question'}
+        Write-Output 'PASS long clipboard paste preserves question, opens last page and removes draft attachment'
+        return
+    }
     if($LayoutOnly){
         function Bounds($name){(FindName $main $name).Current.BoundingRectangle}
         WaitFor {(Bounds '내부 항목').Width -gt 0} 'structured report'
@@ -161,7 +258,7 @@ try{
     Write-Output 'PASS separate code and text blocks, inline code, full and folded copies, worker reports and exact clipboard text'
 }finally{
     try{
-        if($oldClipboard -and [Windows.Forms.Clipboard]::GetText() -cin @($source,$folded,$longBody,$handoff,"Get-Date`r`n")){
+        if($oldClipboard -and [Windows.Forms.Clipboard]::GetText() -cin @($pasteText,$source,$folded,$longBody,$handoff,"Get-Date`r`n")){
             $oldClipboard.Restore($owner.Handle)
         }
     }finally{

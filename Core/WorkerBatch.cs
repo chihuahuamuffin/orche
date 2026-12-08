@@ -51,7 +51,7 @@ internal sealed record PermissionReview(WorkerPermission Request,CancellationTok
 {
     // The leader may decline and suggest an in-sandbox alternative. Only the user can grant permission.
     internal TaskCompletionSource<string?> Alternative {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal string? PmFeedback {get;set;}
+    internal PermissionAnswer? Decision {get;set;}
     internal volatile bool Handled;
     internal string? Reason {get;set;}
     internal string Strategy {get;set;}="other";
@@ -144,7 +144,7 @@ internal static class WorkerBatch
                     try{resolved=await review.Resolve(control.AskPermission!);}
                     finally{control.PermissionResolved?.Invoke(request,resolved);}
                     var answer=resolved;
-                    if(answer.FromProjectManager)review.PmFeedback=answer.Feedback;
+                    review.Decision=answer;
                     review.Handled=true;
                     Send(new(index,Permission:review,Resolution:answer.FromProjectManager?(answer.Approved?"PM 자동 승인":"PM 대안 전달"):answer.Approved?"사용자 승인":
                         answer.FromLeader?"대안 선택":"사용자 거절"));

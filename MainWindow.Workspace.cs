@@ -123,10 +123,10 @@ public sealed partial class MainWindow
             var role=answer?.FromLeader==true?"세션 리더":answer?.FromProjectManager==true?"프로젝트 PM":null;
             var kind=answer==null?"승인 요청 취소":answer.FromLeader?"대안으로 진행":
                 answer.FromProjectManager?(answer.Approved?"PM 승인":"PM 대안 전달"):(answer.Approved?"승인":"거절");
-            string detail=answer==null?"결정 전에 승인 대기가 종료되었습니다.":
-                answer.Feedback??(answer.Approved?"사용자가 요청을 승인했습니다.":"사용자가 요청을 거절했습니다.");
-            if(!string.IsNullOrWhiteSpace(answer?.Reason) && answer.Reason!=detail)detail=answer.Reason+"\n"+detail;
-            ReportChild(pm,chat,request.Id,kind,detail,model:model,role:role,request:request);
+            string detail=answer?.Description??"결정 전에 승인 대기가 종료되었습니다.";
+            var source=chat.Messages.LastOrDefault(m=>m.PmSourceMessageKey==request.Id);
+            ReportChild(pm,chat,request.Id,kind,detail,model:model,role:role,request:request,sourceMessageKey:request.Id,
+                unread:source==null || !(source.SourceRead || SourceVisible(chat,source)));
             ClearPmApproval(chat,request.Id);
         });
     }
