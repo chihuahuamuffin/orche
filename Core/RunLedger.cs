@@ -29,7 +29,7 @@ public sealed class RunLedger
     public IEnumerable<string> Missing(string state) => Criteria.Where(c => c.Required &&
         !Evidence.Any(e => e.Id == c.Id && e.State == state && e.Status == "pass")).Select(c => c.Id);
 
-    internal void Record(WorkerAnswer answer, ReviewCheck[] checks, string state, string project)
+    internal void Record(WorkerAnswer answer, ReviewCheck[] checks, string state, string project,bool inputsChanged=false)
     {
         foreach (var c in Criteria)
         {
@@ -40,8 +40,8 @@ public sealed class RunLedger
             if (c.Kind == "command")
             {
                 observed = answer.Commands.LastOrDefault(r => SameDirectory(r.Directory, project) && MatchesCommand(r.Command, c.Method));
-                status = observed == null ? "unverified" : observed.ExitCode != 0 ? "fail" : check.Status;
-                evidence = observed == null ? MissingReceipt(answer.Commands, project, c.Method) : observed.Command + " · 종료 코드 " + observed.ExitCode;
+                status = inputsChanged || observed == null ? "unverified" : observed.ExitCode != 0 ? "fail" : "pass";
+                evidence = inputsChanged ? check.Evidence : observed == null ? MissingReceipt(answer.Commands, project, c.Method) : observed.Command + " · 종료 코드 " + observed.ExitCode;
             }
             Evidence.RemoveAll(e => e.Id == c.Id);
             Evidence.Add(new(c.Id, status, evidence, state, answer.Session, observed));
@@ -78,7 +78,7 @@ public sealed class RunLedger
         }
     }
 
-    private static bool SameDirectory(string? actual, string expected) =>
+    internal static bool SameDirectory(string? actual, string expected) =>
         TryNormalizeDirectory(actual, out var a) && TryNormalizeDirectory(expected, out var b) &&
         string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
@@ -118,7 +118,7 @@ public sealed class RunLedger
         return Path.GetFileName(path).ToLowerInvariant();
     }
 
-    private static bool MatchesCommand(string actual, string expected)
+    internal static bool MatchesCommand(string actual, string expected)
     {
         actual = actual.Trim();
         expected = expected.Trim();
@@ -131,6 +131,34 @@ public sealed class RunLedger
                 ReadDoubleQuoted(payload, windows: true) == expected ||
                 ReadDoubleQuoted(payload, windows: false) == expected || ReadQuotedWord(payload) == expected;
         return ReadQuotedWord(payload) == expected;
+    }
+
+    // A composite receipt may request a separate run, but can never establish its result.
+    internal static bool ContainsCommandStep(string actual,string method)
+    {
+        if(!TryUnwrapPowerShell(actual.Trim(),out string payload))return false;
+        method=method.Trim();
+        bool HasStep(string? script)
+        {
+            if(script==null)return false;
+            int start=0;
+            while((start=script.IndexOf(method,start,StringComparison.Ordinal))>=0)
+            {
+                int end=start+method.Length;
+                string before=script[..start].TrimEnd(' ','\t');
+                string after=script[end..].TrimStart(' ','\t');
+                if((before.Length==0 || before[^1] is '\n' or ';' or '{') &&
+                    (after.Length==0 || after[0] is '\r' or '\n' or ';' or '}' or '|'))return true;
+                start=end;
+            }
+            return false;
+        }
+        if(method.Length==0)return false;
+        if(HasStep(payload))return true;
+        if(payload.Length<2)return false;
+        if(payload[0]=='"' && payload[^1]=='"')
+            return HasStep(payload[1..^1]) || HasStep(ReadDoubleQuoted(payload,true)) || HasStep(ReadDoubleQuoted(payload,false));
+        return HasStep(ReadQuotedWord(payload));
     }
 
     private static bool TryUnwrapPowerShell(string invocation, out string payload)

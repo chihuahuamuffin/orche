@@ -113,6 +113,19 @@ internal static class MockAppServer
                         """{"report":"verified","checks":[{"criterion":"cache","status":"pass","evidence":"read final file"}]}""" : throw new Exception("no finding in file");
                     else throw new Exception(job);
                 }
+                else if(prompt.StartsWith("ORCHE_STANDALONE_CHECK\n",StringComparison.Ordinal))
+                {
+                    var check=JsonNode.Parse(prompt.Split('\n')[^1])!;
+                    if(reviewOutput==null || (string?)check["workdir"]!=reviewProject || (string?)check["method"]!=CompletionCases.UnityBuild)
+                        throw new Exception("incorrect standalone build request");
+                    var start=new ProcessStartInfo("powershell.exe"){UseShellExecute=false,WorkingDirectory=reviewProject!,RedirectStandardOutput=true,CreateNoWindow=true};
+                    foreach(var arg in new[]{"-NoProfile","-NonInteractive","-Command",CompletionCases.UnityBuild})start.ArgumentList.Add(arg);
+                    start.Environment["ORCHE_VERIFY_OUTPUT"]=reviewOutput;
+                    using var shell=Process.Start(start)!;
+                    await shell.StandardOutput.ReadToEndAsync();await shell.WaitForExitAsync();
+                    Item("item/completed",new{type="commandExecution",cwd=reviewProject,command="powershell -Command "+CompletionCases.UnityBuild,exitCode=shell.ExitCode});
+                    answer="standalone check completed";
+                }
                 else if (prompt.StartsWith("receipt-review", StringComparison.Ordinal))
                 {
                     string cwd = new Uri(reviewProject ?? Environment.CurrentDirectory).AbsoluteUri;

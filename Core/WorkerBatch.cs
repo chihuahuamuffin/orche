@@ -125,7 +125,7 @@ internal static class WorkerBatch
     // Producers own independent CLI processes. Only the consumer updates the chat, SQLite and the UI.
     internal static async IAsyncEnumerable<WorkerEvent> Execute(WorkerRun[] jobs,string[] briefs,
         string project,Attachment[] files,RunControl control,[EnumeratorCancellation] CancellationToken ct,
-        Action<Action<WorkerRun,string,Attachment[]>>? registerStart=null)
+        Action<Action<WorkerRun,string,Attachment[]>>? registerStart=null,CompletionCriterion[]? criteria=null)
     {
         using var group=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var channel=Channel.CreateUnbounded<WorkerEvent>(new(){SingleReader=true});
@@ -150,14 +150,47 @@ internal static class WorkerBatch
                         answer.FromLeader?"대안 선택":"사용자 거절"));
                     return answer;
                 }
-                await using var turn=new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)),
+                AstraTurn OpenTurn()=>new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)),
                     update=>Send(new(index,Detail:"진행 설명 도착",PublicUpdate:update)),(info,failed)=>Send(new(index,ActionInfo:info,FailedAction:failed)));
                 control.Active[job.Id]=turn;
+                await using var turn=OpenTurn();
                 WorkerAnswer answer;
                 try{answer=await turn.Run(cwd,brief,job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,
                     job.AssignedModel ?? throw new InvalidOperationException("작업 모델이 지정되지 않았습니다."),inputFiles,group.Token,job.ReviewProject,ask:control.AskPermission==null?null:Review,workerTitle:job.Title,canApproveWrites:job.Action=="edit");}
                 finally{control.Active.TryRemove(job.Id,out _);}
                 Send(new(index,Answer:answer));
+                if(job.Action=="review" && job.WorkingDirectory!=null && criteria!=null &&
+                    WorkbenchRunner.ReadReview(answer.Report).Checks is {} checks)
+                {
+                    string directory=job.ReviewProject??cwd;
+                    foreach(var criterion in criteria.Where(c=>c.Required && c.Kind=="command" &&
+                        checks.Any(check=>check.Criterion==c.Id && check.Status is ("pass" or "fail"))))
+                    {
+                        var receipts=answer.Commands.Where(r=>RunLedger.SameDirectory(r.Directory,directory)).ToList();
+                        if(receipts.Any(r=>RunLedger.MatchesCommand(r.Command,criterion.Method)))continue;
+                        // Only repeat a build actually attempted as part of a compound invocation.
+                        if(!receipts.Any(r=>RunLedger.ContainsCommandStep(r.Command,criterion.Method)))continue;
+                        Send(new(index,Detail:"필수 빌드 단독 검증 · "+criterion.Id));
+                        try
+                        {
+                            await using var verify=OpenTurn();
+                            control.Active[job.Id]=verify;
+                            string single="ORCHE_STANDALONE_CHECK\n직전 보고에서 단독 종료 기록이 누락됐습니다. "+
+                                "이 검증만 수행하세요. 전후 점검이나 출력 필터를 붙이지 말고 지정된 workdir에서 method 원문만 한 번 실행하세요. "+
+                                "실행 중이면 종료까지 기다리세요. 권한이 없거나 실행할 수 없으면 그대로 보고하세요.\n"+
+                                System.Text.Json.JsonSerializer.Serialize(new{workdir=directory,method=criterion.Method});
+                            var verified=await verify.Run(cwd,single,true,job.AssignedModel!,[],group.Token,job.ReviewProject,
+                                resumeThread:answer.Session,ask:control.AskPermission==null?null:Review,workerTitle:job.Title);
+                            answer.Commands.AddRange(verified.Commands.Where(r=>RunLedger.SameDirectory(r.Directory,directory) &&
+                                RunLedger.MatchesCommand(r.Command,criterion.Method)));
+                        }
+                        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+                        {
+                            Send(new(index,ActionInfo:"단독 검증 기록 없음 · "+ex.Message,FailedAction:true));
+                        }
+                        finally{control.Active.TryRemove(job.Id,out _);}
+                    }
+                }
             }
             catch(Exception) when(group.IsCancellationRequested){Send(new(index,Cancelled:true));}
             catch(Exception ex){Send(new(index,Error:ex.Message));}

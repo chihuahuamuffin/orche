@@ -7,6 +7,7 @@ using LocalWorkbench.Core;
 internal static class CompletionCases
 {
     private const string ProjectBuild = "cmd.exe /d /c dotnet build fixture.csproj --artifacts-path \"%ORCHE_VERIFY_OUTPUT%\" --nologo -v:q";
+    internal const string UnityBuild = """$verifyRoot = [IO.Path]::GetFullPath($env:ORCHE_VERIFY_OUTPUT); dotnet msbuild ./Assembly-CSharp.csproj -nologo -t:Build -m:1 "-p:OutputPath=$verifyRoot/bin/" """;
     internal const string BuildWinui = "dotnet build .\\LocalWorkbench.csproj -c Debug --artifacts-path \"$env:ORCHE_VERIFY_OUTPUT\"";
     internal const string TestCore = """& (Join-Path $env:ORCHE_VERIFY_OUTPUT 'bin\Workbench.Tests\debug\Workbench.Tests.exe')""";
 
@@ -37,6 +38,15 @@ internal static class CompletionCases
             ("file:///foo/bar", project, false), ("C:\\bad\0", project, false) })
             Check((Record("git", [new("git", 0, dir.actual)], dir.expected).Command != null) == dir.matches, dir.actual ?? "null");
 
+        string registered=UnityBuild.Trim();
+        string wrapped="if ($env:ORCHE_VERIFY_OUTPUT -ne 'expected') {throw 'output mismatch'}\n& {\n"+registered+
+            "\n$script:buildExit=$LASTEXITCODE\n} | Out-String\nGet-FileHash ./Assembly-CSharp.csproj\nexit $buildExit";
+        foreach(bool rust in new[]{false,true})
+        {
+            string invocation="powershell.exe -Command "+ShellQuote(wrapped,rust);
+            Check(RunLedger.ContainsCommandStep(invocation,registered),"recognize wrapped Unity build for separate execution");
+            Check(Record(registered,[new(invocation,0,project)]).Status=="unverified","wrapper exit cannot establish Unity build success");
+        }
         const string flags = "-NoProfile -NOLOGO -NonInteractive -Command ";
         foreach (string method in new[] { BuildWinui.Trim(), TestCore, "echo '", @"echo C:\tail\" })
         {
@@ -79,7 +89,7 @@ internal static class CompletionCases
         Check(Record("git", [new("git", 0, project), new("git", 7, project), new("git", 0, null)]) is
             { Status: "fail", Command.ExitCode: 7 }, "last matching receipt");
         foreach (string status in new[] { "unverified", "fail" })
-            Check(Record("git", [new("git", 0, project)], status: status).Status == status, status);
+            Check(Record("git", [new("git", 0, project)], status: status).Status == "pass", status);
     }
 
     public static async Task Run(string[] args)
@@ -98,6 +108,14 @@ internal static class CompletionCases
                 string file = spec == "write" ? "code.txt" : spec["stage-".Length..] + ".txt";
                 File.WriteAllText(file, "changed");
                 result = "The assigned file changed.";
+            }
+            else if(spec=="compound-unity")
+            {
+                string copied=Path.Combine(Environment.GetEnvironmentVariable("ORCHE_VERIFY_OUTPUT")!,"ProjectSettings","ProjectVersion.txt");
+                Directory.CreateDirectory(Path.GetDirectoryName(copied)!);
+                File.Copy(Path.Combine("ProjectSettings","ProjectVersion.txt"),copied);
+                Emit(new{type="item.completed",item=new{type="command_execution",command="powershell -Command Get-FileHash code.txt; "+UnityBuild+"; Get-FileHash code.txt",exit_code=0}});
+                result="""{"report":"worker build report","checks":[{"criterion":"compile","status":"pass","evidence":"wrapped build"}]}""";
             }
             else if (spec is "build-check" or "root-check" or "publish-only")
             {
@@ -174,6 +192,9 @@ internal static class CompletionCases
                         ("receipt-mismatch", 3) or ("receipt-revision", 4) => new { action = "blocked", report = "Checked coordinator diagnostics" },
                         ("build-check" or "tampered-check", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = "cmd.exe /d /c verify.cmd" } }, report = "write and check", task = "write" },
                         ("build-check" or "tampered-check", 2) => new { action = "review", paths = new[] { "verify.cmd" }, report = "run verification", task = "build-check" },
+                        ("unity-command-ok" or "unity-command-fail",1)=>new {action="edit",paths=new[]{"code.txt"},criteria=new[]{new{id="compile",kind="command",method=UnityBuild}},report="write",task="write"},
+                        ("unity-command-ok" or "unity-command-fail",2)=>new {action="review",report="review",task="compound-unity"},
+                        ("unity-command-fail",3)=>new {action="blocked",report="build failed"},
                         ("publish-only", 1) => new {action="review",report="실행 파일 게시",task="publish-only"},
                         ("root-check" or "unity-cache" or "root-change", 1) => new { action = "edit", paths = new[] { "code.txt" }, criteria = new[] { new { id = "compile", kind = "command", method = ProjectBuild } }, report = "write and check", task = "write" },
                         ("root-check" or "unity-cache" or "root-change", 2) => new { action = "review", report = "check original project", task = "root-check" },
@@ -208,6 +229,15 @@ internal static class CompletionCases
             using var db = new ConversationStore(Path.Combine(root, dir + "-state"));
             string project = Directory.CreateDirectory(Path.Combine(root, dir)).FullName;
             using var unrelated=new FileStream(Path.Combine(project,"unrelated.pak"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            if(scenario.StartsWith("unity-command-"))
+            {
+                string settings=Directory.CreateDirectory(Path.Combine(project,"ProjectSettings")).FullName;
+                string version=Path.Combine(settings,"ProjectVersion.txt");
+                File.WriteAllText(version,"m_EditorVersion: 2022.3.76f1");
+                File.SetAttributes(version,FileAttributes.ReadOnly);
+                string task=scenario=="unity-command-ok" ? """<WriteLinesToFile File="$(OutputPath)marker" Lines="built"/>""" : """<Error Text="fixture build failure"/>""";
+                File.WriteAllText(Path.Combine(project,"Assembly-CSharp.csproj"),$"""<Project><Target Name="Build"><MakeDir Directories="$(OutputPath)"/>{task}</Target></Project>""");
+            }
             if(scenario is "root-check" or "unity-cache" or "root-change" or "publish-only")
             {
                 File.WriteAllText(Path.Combine(project,"fixture.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
@@ -259,6 +289,18 @@ internal static class CompletionCases
         }
         try
         {
+            foreach(var scenario in new[]{"unity-command-ok","unity-command-fail"})
+            {
+                var chat=await Run(scenario,scenario,"Verify Assembly-CSharp");
+                var proof=chat.Messages.Select(m=>m.Run).OfType<RunLedger>().Single().Evidence.Single();
+                bool success=scenario=="unity-command-ok";
+                Assert(proof.Command is {} receipt && RunLedger.MatchesCommand(receipt.Command,UnityBuild) && (receipt.ExitCode==0)==success && proof.Status==(success?"pass":"fail"),"standalone MSBuild exit code: "+proof.Evidence);
+                Assert(chat.Messages.Any(m=>m.IsReviewReport && m.Text=="worker build report") &&
+                    chat.Messages.Any(m=>m.Kind=="임시 폴더 정리 경고" && m.Text.Contains("ProjectVersion.txt")) &&
+                    (chat.Status=="완료")==success,"cleanup warning must preserve report and verdict");
+                Assert(File.GetAttributes(Path.Combine(chat.Project,"ProjectSettings","ProjectVersion.txt")).HasFlag(FileAttributes.ReadOnly),"original readonly attribute lost");
+                Console.WriteLine($"PASS {scenario}: standalone MSBuild exit {proof.Command!.ExitCode}, persisted worker report and cleanup warning");
+            }
             var published=await Run("publish-only","publish-only","소스 변경 없이 실행 파일을 게시해 줘.");
             string output=Directory.GetFiles(Path.Combine(root,"publish-only-state"),"fixture.exe",SearchOption.AllDirectories)
                 .Single(f=>Path.GetFileName(Path.GetDirectoryName(f))=="publish");
@@ -357,6 +399,11 @@ internal static class CompletionCases
             Environment.SetEnvironmentVariable("NEON_WORKBENCH_AGY", oldNeon);
             Environment.SetEnvironmentVariable("NEON_WORKBENCH_CODEX", oldWorker);
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach(var scenario in new[]{"unity-command-ok","unity-command-fail"})
+                foreach(var dir in new[]{scenario,scenario+"-state"})
+                    if(Directory.Exists(Path.Combine(root,dir)))
+                        foreach(var path in Directory.EnumerateFiles(Path.Combine(root,dir),"ProjectVersion.txt",SearchOption.AllDirectories))
+                            File.SetAttributes(path,FileAttributes.Normal);
             Directory.Delete(root, true);
         }
     }

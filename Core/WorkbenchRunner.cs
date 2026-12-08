@@ -797,13 +797,13 @@ public sealed class WorkbenchRunner
                             }
                             else if(jobs[i].Action=="review")briefs[i]+="\n원본 프로젝트에서 읽기 전용으로 검증하세요. 실제로 실행하지 못한 검사는 unverified로 보고하세요.";
                             if (jobs[i].Action == "review" && ledger.Criteria.Length > 0)
-                                briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. command는 정확한 명령을 프로젝트 루트에서 실행하세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
+                                briefs[i] += "\n고정된 실행 기준입니다. checks의 criterion은 id 그대로 쓰세요. 담당 command의 method 전체를 지정된 workdir에서 별도 셸 호출의 유일한 명령으로 실행하세요. 등록된 변수 설정은 유지하세요. 출력 폴더·해시 확인은 별도 호출로 전후에 수행하고 명령에 파이프, 로깅 래퍼, 후속 명령을 붙이지 마세요.\n" + JsonSerializer.Serialize(ledger.Criteria);
                         }
                         Begin(step + " 중", parallel ? $"{jobs.Length}개 세션 시작" : "작업자 첫 응답 대기",jobs[0].AssignedModel??worker,workerStage:true);
                         var runningJobs=jobs.ToList();
                         var signaledFailures=new HashSet<(string Worker,string Signature)>();
                         Action<WorkerRun,string,Attachment[]> start=null!;
-                        await foreach (var ev in WorkerBatch.Execute(jobs, briefs, chat.Project, AllFiles(), control, ct,add=>start=add))
+                        await foreach (var ev in WorkerBatch.Execute(jobs, briefs, chat.Project, AllFiles(), control, ct,add=>start=add,ledger.Criteria))
                         {
                             ct.ThrowIfCancellationRequested();
                             if (ev.Wake) { await ConsiderActive(runningJobs,start); continue; }
@@ -888,11 +888,12 @@ public sealed class WorkbenchRunner
                             }
                             if (success && job.Action == "review" && evidence.Checks is { Length: > 0 } && reviewedState != null)
                             {
-                                if (reviewCopies.TryGetValue(job.Id, out var copy) && await copy.Fingerprint(ct, reviewPaths) != reviewContents)
+                                bool inputsChanged=reviewCopies.TryGetValue(job.Id,out var copy) && await copy.Fingerprint(ct,reviewPaths)!=reviewContents;
+                                if(inputsChanged)
                                     evidence.Checks = evidence.Checks.Select(c => new ReviewCheck(c.Criterion, "unverified", "검증용 사본의 입력 파일이 변경되었습니다.")).ToArray();
                                 if (!PlanChanged(reviewRevision))
                                 {
-                                    ledger.Record(ev.Answer!, evidence.Checks, reviewedState, job.ReviewProject ?? job.WorkingDirectory ?? chat.Project);
+                                    ledger.Record(ev.Answer!, evidence.Checks, reviewedState, job.ReviewProject ?? job.WorkingDirectory ?? chat.Project,inputsChanged);
                                     evidence.Checks = evidence.Checks.Select(c => ledger.Evidence.LastOrDefault(e => e.Id == c.Criterion && e.State == reviewedState) is { } observed ?
                                         new ReviewCheck(c.Criterion, observed.Status, observed.Evidence) : c).ToArray();
                                 }
@@ -927,7 +928,17 @@ public sealed class WorkbenchRunner
                             if (runningJobs.Count>1 && reports.Count < runningJobs.Count) { observations.Add(job.DisplayTitle + " · " + report); activeDecisionPending = true; await ConsiderActive(runningJobs,start); }
                         }
                     }
-                    finally { foreach (var j in jobs.Where(j => j.WorkingDirectory != null)) await workspace.Release(j); }
+                    finally
+                    {
+                        foreach(var job in jobs.Where(j=>j.WorkingDirectory!=null))
+                        {
+                            try { await workspace.Release(job); }
+                            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
+                            {
+                                Add("실행기","임시 폴더 정리 경고",$"{job.Title} · 임시 작업 폴더를 정리하지 못했습니다. {job.WorkingDirectory}\n{ex.Message}");
+                            }
+                        }
+                    }
                 }
                 ct.ThrowIfCancellationRequested();
                 if (writes || integrates)
@@ -1004,7 +1015,7 @@ public sealed class WorkbenchRunner
         if (review) brief += "\nchecks에는 이 사용자 요청의 완료를 결정하는 기준만 넣으세요. 범위 밖 참고 사항과 관찰의 한계는 report에 따로 설명하세요. 실제 완료 기준을 확인하지 못했다면 unverified로 남기세요.";
         return brief;
     }
-    private static (string? Report, ReviewCheck[]? Checks) ReadReview(string raw)
+    internal static (string? Report, ReviewCheck[]? Checks) ReadReview(string raw)
     {
         var value = raw.Trim();
         if (value.StartsWith("\x60\x60\x60") && value.EndsWith("\x60\x60\x60") && value.IndexOf('\n') is int start && start >= 0)
