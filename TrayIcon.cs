@@ -82,7 +82,15 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
         ShowAlert(chat,chat.Messages[^1].NavigationKey,title,body);
     }
     private void ShowAttention(Conversation pm,ChatLine report)=>ShowAlert(pm,report.NavigationKey,report.PmSourceTitle+" · 확인 필요",report.Text[(report.PmSourceTitle!.Length+3)..]);
-    private void RefreshBadge()=>TaskbarBadge.Set(Handle,window.UnreadPmCount);
+    private (bool Unread,int Mentions)? shownAttention;
+    private void RefreshBadge()
+    {
+        var state=window.TaskbarAttention();
+        if(shownAttention==state)return;
+        appWindow.Title=App.DisplayName+(state.Unread && state.Mentions==0?" *":"");
+        if(shownAttention?.Mentions!=state.Mentions)TaskbarBadge.Set(Handle,state.Mentions);
+        shownAttention=state;
+    }
     private void ShowAlert(Conversation chat,string report,string title,string body)
     {
         try
@@ -112,7 +120,7 @@ internal sealed class TrayIcon : Forms.NativeWindow, IDisposable
     {
         if(message.Msg==RestoreMessage){Restore();return;}
         base.WndProc(ref message);
-        if(message.Msg==taskbarButtonCreated)RefreshBadge();
+        if(message.Msg==taskbarButtonCreated){shownAttention=null;RefreshBadge();}
     }
     private void Restore()
     {

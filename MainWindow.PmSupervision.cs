@@ -287,7 +287,7 @@ public sealed partial class MainWindow
 
     private void RecordPmReport(Conversation pm,string text,bool attention,string[]? sessions=null,bool system=false)
     {
-        pm.Messages.Add(new(system?"실행기":pm.Coordinator.Name,attention?"PM 확인 필요":"PM 점검 보고",text){Model=system?null:pm.Coordinator,PmActorRole=system?null:"프로젝트 PM",PmSessionIds=sessions,PmUnread=true});
+        pm.Messages.Add(new(system?"실행기":pm.Coordinator.Name,attention?"PM 확인 필요":"PM 점검 보고",text){Model=system?null:pm.Coordinator,PmActorRole=system?null:"프로젝트 PM",PmSessionIds=sessions,PmUnread=true,PmAttention=attention});
         pm.UnreadResultTag??=NewResultTag();PmBadgeChanged?.Invoke();
         if(attention && !IsForeground)BackgroundResult?.Invoke(pm);
     }

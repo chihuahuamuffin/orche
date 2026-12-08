@@ -10,6 +10,16 @@ internal static class NotificationCases
             chat.Messages.Add(outcome);
             if(ResultNotification.Format(chat,prose)!=(title,body))throw new Exception("잘못된 알림: "+ResultNotification.Format(chat,prose));
         }
+        var sourceChat=new Conversation{UnreadResultTag="unread"};
+        var final=new ChatLine("리더","최종 보고","검증 완료"){PmUnread=true};
+        sourceChat.Messages.Add(final);
+        var manager=new Conversation{Board=new(),UnreadResultTag="pm"};
+        var copiedReport=new ChatLine("실행기","작업 완료","검증 완료"){PmUnread=true,PmSessionIds=[sourceChat.Id],PmSourceMessageKey=final.NavigationKey};
+        manager.Messages.Add(copiedReport);
+        manager.Messages.Add(new("실행기","작업 시작","작업 시작"){PmUnread=true});
+        if(Conversation.UnreadAttention([manager,sourceChat])!=(true,1))throw new Exception("Mirrored mention must count once.");
+        final.PmUnread=copiedReport.PmUnread=false;
+        if(Conversation.UnreadAttention([manager,sourceChat])!=(true,0))throw new Exception("Ordinary activity should only mark the title.");
         void Ask(string text)=>chat.Messages.Add(new("나","요청",text));
         ChatLine Report(string kind,string text,ReportPreview? preview=null)=>new("Neon",kind,text){Model=ModelChoice.DefaultCoordinator,Notification=preview};
 

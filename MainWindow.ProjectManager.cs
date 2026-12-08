@@ -97,9 +97,11 @@ public sealed partial class MainWindow
         store.Save(owner);Pump(owner);
     }
 
+    private static bool IsStoppedSession(Conversation child)=>child.Status is "중지됨" or "중단됨" or "실패" or "미해결";
+
     private static string? StoppedReport(Conversation pm,Conversation child)
     {
-        if(child.Status is not ("중지됨" or "중단됨" or "실패" or "미해결") || child.PmRunKey==null)return null;
+        if(!IsStoppedSession(child) || child.PmRunKey==null)return null;
         return pm.Messages.LastOrDefault(m=>m.PmEventKey==child.PmRunKey)?.PmEventKey;
     }
 
@@ -107,6 +109,7 @@ public sealed partial class MainWindow
     {
         if(StoppedReport(pm,child) is not {} parent)return;
         task.ResumeReplyTo=parent;
+        if(pm.Board!.Next()==task)return;
         ReportChild(pm,child,parent+"/resume","재개 대기","사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.",replyTo:parent,unread:false);
     }
 
@@ -176,9 +179,10 @@ public sealed partial class MainWindow
             }
             var userInstruction=task.UserInstruction;
             var userFiles=task.UserFiles;
+            var recipient=task.UserRecipient;task.UserRecipient=null;
             task.UserInstruction=null;task.UserFiles=[];
             task.State=PmState.Running;store.Save(manager);
-            _=Send(scheduled:child,assignment:task,userInstruction:userInstruction,userFiles:userFiles);
+            _=Send(scheduled:child,assignment:task,userInstruction:userInstruction,userFiles:userFiles,recipient:recipient);
         }
         foreach(var waiting in manager.Board!.Queue().Where(t=>!t.WaitedForSlot))
         {
@@ -187,7 +191,7 @@ public sealed partial class MainWindow
         if(!closing)DrawList();
     }
 
-    internal int UnreadPmCount=>chats.Where(c=>c.Board!=null).Sum(c=>c.Messages.Count(m=>m.PmUnread));
+    internal (bool Unread,int Mentions) TaskbarAttention()=>Conversation.UnreadAttention(chats);
     internal event Action? PmBadgeChanged;
     internal event Action<Conversation,ChatLine>? PmAttentionNeeded;
 
@@ -199,6 +203,7 @@ public sealed partial class MainWindow
         string text=child.Title+" · "+(request!=null && model!=null?detail:ClipPm(detail,450));
         if(previous?.Text==text && previous.Kind==kind && previous.PmAttention==attention && previous.PmApprovalPending==pendingApproval && previous.Model==model && previous.PmActorRole==role && previous.PmOriginalRequest==request)return;
         var line=new ChatLine(model?.Name??"실행기",kind,text){Model=model,ApprovalReason=request!=null && role!=null?detail:null,PmActorRole=role,PmOriginalRequest=request,PmSessionIds=[child.Id],PmSourceTitle=child.Title,
+            Recipient=request?.WorkerId is {} workerId && role!=null?new("워커",child.Id,request.Worker,workerId):null,
             Time=previous?.Time??DateTimeOffset.Now,PmEventKey=key,PmReplyTo=replyTo,PmSourceMessageKey=sourceMessageKey,PmUnread=unread,PmAttention=attention,PmApprovalPending=pendingApproval,
             ReportUpdatedAt=previous!=null?DateTimeOffset.Now:null};
         if(index<0)pm.Messages.Add(line);else pm.Messages[index]=line;
@@ -207,13 +212,6 @@ public sealed partial class MainWindow
         store.Save(pm);PmBadgeChanged?.Invoke();
         if(current==pm)DrawCurrent();
         if(unread && attention && previous?.PmAttention!=true && !IsForeground && !exitRequested)PmAttentionNeeded?.Invoke(pm,line);
-    }
-
-    private void RecordDirectInstruction(Conversation child,string prompt)
-    {
-        if(child.Board!=null)return;
-        var pm=GetOrCreateManager(child.Project);
-        ReportChild(pm,child,Guid.NewGuid().ToString("N"),"사용자 지시",string.IsNullOrWhiteSpace(prompt)?"첨부를 전달했습니다.":prompt,unread:false);
     }
 
     private static string RunReportKey(Conversation chat)=>chat.PmRunKey??=chat.Id+"/"+SessionVersion(chat);

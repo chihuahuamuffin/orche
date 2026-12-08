@@ -30,7 +30,7 @@ internal static class TaskbarBadge
                 using var bitmap=new Bitmap(32,32);
                 using var graphics=Graphics.FromImage(bitmap);
                 graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                using var fill=new SolidBrush(Color.FromArgb(104,62,163));
+                using var fill=new SolidBrush(Color.FromArgb(244,127,145));
                 graphics.FillEllipse(fill,0,0,32,32);
                 string label=count>99?"99+":count.ToString();
                 using var font=new Font("Segoe UI",label.Length==1?23:label.Length==2?19:15,FontStyle.Bold,GraphicsUnit.Pixel);
@@ -39,7 +39,7 @@ internal static class TaskbarBadge
                 icon=bitmap.GetHicon();
             }
             Marshal.GetDelegateForFunctionPointer<Overlay>(Marshal.ReadIntPtr(table,18*IntPtr.Size))(
-                taskbar,window,icon,count==0?"":$"안 읽은 PM 보고 {count}건");
+                taskbar,window,icon,count==0?"":$"안 읽은 내 멘션 {count}건");
         }
         finally{if(icon!=0)DestroyIcon(icon);Marshal.Release(taskbar);}
     }

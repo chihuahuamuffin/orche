@@ -10,6 +10,7 @@ public sealed class PmTask
     public bool WaitedForSlot {get;set;}
     public string? ResumeReplyTo {get;set;}
     public string? RecoveryInstruction {get;set;}
+    public ChatRecipient? UserRecipient {get;set;}
     public string? UserInstruction {get;set;}
     public Attachment[] UserFiles {get;set;}=[];
     public string? DutyId {get;set;}

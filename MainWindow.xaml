@@ -164,7 +164,7 @@
             </GroupStyle></ListView.GroupStyle>
             <ListView.ItemTemplate><DataTemplate>
               <Grid Background="Transparent" Padding="8,6,10,6" MinHeight="52" ColumnSpacing="10" RightTapped="OpenSessionMenu" ToolTipService.ToolTip="{Binding Title}" AutomationProperties.Name="{Binding AccessibleName}">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Border x:Name="ThreadAccent" Height="26" Width="3" VerticalAlignment="Center" CornerRadius="1.5" Background="{ThemeResource StudioAccent}" Visibility="{Binding Indicator}"/>
                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                   <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
@@ -173,10 +173,11 @@
                 <ProgressRing x:Name="SessionActivityRing" Grid.Column="2" Width="14" Height="14" MinWidth="0" MinHeight="0"
                               IsActive="{Binding IsRunning,Mode=OneWay}" Visibility="{Binding ActivityVisibility,Mode=OneWay}"
                               Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="작업 진행 중"/>
-                <Grid Grid.Column="2" Width="14" Height="18" VerticalAlignment="Center" Background="Transparent"
+                <Grid Grid.Column="3" Width="18" Height="18" VerticalAlignment="Center" Background="Transparent"
                       Visibility="{Binding UnreadVisibility,Mode=OneWay}" ToolTipService.ToolTip="{Binding UnreadLabel}"
                       AutomationProperties.Name="{Binding UnreadLabel}" AutomationProperties.AutomationId="UnreadResult">
-                  <Ellipse Width="8" Height="8" Fill="{ThemeResource StudioAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  <Border Background="#F47F91" CornerRadius="9" Visibility="{Binding MentionVisibility}"><TextBlock Text="@" Foreground="White" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                  <Ellipse Visibility="{Binding DotVisibility}" Width="8" Height="8" Fill="#82BDE8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Grid>
               </Grid>
             </DataTemplate></ListView.ItemTemplate>
@@ -321,10 +322,10 @@
           <Grid x:Name="LiveActivityBar" Visibility="Collapsed" Padding="6,4" ColumnSpacing="9" RowSpacing="2">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="5"><ContentPresenter x:Name="LiveRole" VerticalAlignment="Center"/><Grid Width="24" Height="24" VerticalAlignment="Center">
+            <Grid Width="32" Height="32"><Grid Width="28" Height="28" HorizontalAlignment="Left" VerticalAlignment="Top">
               <ProgressRing x:Name="LiveRing" Width="24" Height="24" MinWidth="0" MinHeight="0" IsActive="False" Foreground="{ThemeResource StudioAccent}" AutomationProperties.Name="요청 실행 중"/>
               <ContentPresenter x:Name="LiveLogo" Content="모델" Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
-            </Grid></StackPanel>
+            </Grid><ContentPresenter x:Name="LiveRole" HorizontalAlignment="Right" VerticalAlignment="Bottom"/></Grid>
             <StackPanel Grid.Column="1"><TextBlock x:Name="LiveStage" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/><Button x:Name="JumpToWorker" Style="{StaticResource QuietButton}" Content="위임 위치로" Click="GoToWorker" FontSize="12" Padding="4,1" HorizontalAlignment="Left"/></StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
               <TextBlock x:Name="LiveTime" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -359,7 +360,7 @@
         <Border x:Name="ComposeBox" HorizontalAlignment="Stretch" Background="{ThemeResource StudioRaised}" BorderBrush="{ThemeResource StudioLine}" BorderThickness="1" CornerRadius="10" Padding="12,8" AllowDrop="True" DragOver="DragFiles" Drop="DropFiles">
           <StackPanel Spacing="4">
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="DraftAttachments" Orientation="Horizontal" Spacing="5"/></ScrollViewer>
-            <ListBox x:Name="FileMentions" MaxHeight="160" Visibility="Collapsed" AutomationProperties.Name="프로젝트 파일 참조" Tapped="PickMention"/>
+            <ListView x:Name="FileMentions" IsItemClickEnabled="True" MaxHeight="160" Visibility="Collapsed" AutomationProperties.Name="호출 대상 및 프로젝트 파일" ItemClick="PickMention"/>
             <TextBox x:Name="Composer" PlaceholderForeground="{ThemeResource TextFillColorTertiaryBrush}" Background="Transparent" BorderThickness="0" Padding="4,8" PlaceholderText="작업을 요청하거나 결과에 이어서 질문하세요" AutomationProperties.Name="작업 요청" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="58" MaxHeight="150" TextChanged="EditDraft">
               <TextBox.Resources>
                 <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>

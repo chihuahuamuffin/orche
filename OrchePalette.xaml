@@ -1,7 +1,11 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="UserMentionBrush" Color="#D5B5FF"/>
   <ResourceDictionary.ThemeDictionaries>
     <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="RoleBadgeFill" Color="#362C45"/>
+      <SolidColorBrush x:Key="RoleBadgeEdge" Color="#786887"/>
+      <SolidColorBrush x:Key="RoleBadgeInk" Color="#E1CFFF"/>
       <SolidColorBrush x:Key="StudioCanvas" Color="#F9F7FD"/>
       <SolidColorBrush x:Key="StudioRail" Color="#F0ECF7"/>
       <SolidColorBrush x:Key="QuotaGaugeTrack" Color="#D6CBE8"/>
@@ -32,6 +36,9 @@
       <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="StudioRaised"/>
     </ResourceDictionary>
     <ResourceDictionary x:Key="Default">
+      <SolidColorBrush x:Key="RoleBadgeFill" Color="#362C45"/>
+      <SolidColorBrush x:Key="RoleBadgeEdge" Color="#786887"/>
+      <SolidColorBrush x:Key="RoleBadgeInk" Color="#E1CFFF"/>
       <SolidColorBrush x:Key="StudioCanvas" Color="#1B1821"/>
       <SolidColorBrush x:Key="StudioRail" Color="#16131C"/>
       <SolidColorBrush x:Key="QuotaGaugeTrack" Color="#3A3348"/>
@@ -62,6 +69,9 @@
       <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="StudioRaised"/>
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
+      <SolidColorBrush x:Key="RoleBadgeFill" Color="{ThemeResource SystemColorWindowColor}"/>
+      <SolidColorBrush x:Key="RoleBadgeEdge" Color="{ThemeResource SystemColorWindowTextColor}"/>
+      <SolidColorBrush x:Key="RoleBadgeInk" Color="{ThemeResource SystemColorWindowTextColor}"/>
       <SolidColorBrush x:Key="StudioCanvas" Color="{ThemeResource SystemColorWindowColor}"/>
       <SolidColorBrush x:Key="StudioRail" Color="{ThemeResource SystemColorWindowColor}"/>
       <SolidColorBrush x:Key="QuotaGaugeTrack" Color="{ThemeResource SystemColorGrayTextColor}" Opacity="0.74"/>

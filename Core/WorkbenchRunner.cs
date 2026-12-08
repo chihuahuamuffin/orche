@@ -65,7 +65,7 @@ public sealed class WorkbenchRunner
         """;
 
     public async Task Run(Conversation chat, string message, IReadOnlyList<Attachment> attachments,
-        bool allowWrite, string stateDirectory, Action<Conversation> changed, CancellationToken ct, Action<RunActivity>? progress = null, RunControl? control = null,bool resume=false,Func<string>? projectOverview=null,Func<string,string?,string>? resumeSession=null,Func<string,bool>? reportTargetExists=null,bool preserveDraft=false)
+        bool allowWrite, string stateDirectory, Action<Conversation> changed, CancellationToken ct, Action<RunActivity>? progress = null, RunControl? control = null,bool resume=false,Func<string>? projectOverview=null,Func<string,string?,string>? resumeSession=null,Func<string,bool>? reportTargetExists=null,bool preserveDraft=false,ChatRecipient? recipient=null,ModelChoice? assigningPm=null)
     {
         if (string.IsNullOrWhiteSpace(message) && attachments.Count == 0) throw new ArgumentException("요청을 입력하세요.");
         control ??= new RunControl();
@@ -89,9 +89,9 @@ public sealed class WorkbenchRunner
             chat.Title = title[..Math.Min(42, title.Length)];
         }
         void Add(string author, string kind, string text, string? session = null, ModelChoice? model = null, ReportPreview? notification = null,
-            string? assignment = null, string? workerTitle = null, string[]? pmSessions = null, string? role = null, string? approvalReason = null,string? sourceKey=null)
+            string? assignment = null, string? workerTitle = null, string[]? pmSessions = null, string? role = null, string? approvalReason = null,string? sourceKey=null,WorkerRun? recipientWorker=null)
         {
-            chat.Messages.Add(new(author, kind, text, session) { Model = model, Notification = notification, Assignment = assignment, WorkerTitle = workerTitle, PmSessionIds = pmSessions, PmActorRole = role, ApprovalReason = approvalReason,PmSourceMessageKey=sourceKey }); changed(chat);
+            chat.Messages.Add(new(author, kind, text, session) { Recipient=recipientWorker==null?null:new("워커",chat.Id,recipientWorker.Title,recipientWorker.Id), Model = model, Notification = notification, Assignment = assignment, WorkerTitle = workerTitle, PmSessionIds = pmSessions, PmActorRole = role, ApprovalReason = approvalReason,PmSourceMessageKey=sourceKey }); changed(chat);
         }
         var priorStatus = chat.Status;
         var previousProject = chat.ReconnectedFrom;
@@ -103,7 +103,7 @@ public sealed class WorkbenchRunner
                 .Select(m => new { m.Author, m.Kind, m.Text, m.Assignment, m.Workers, m.WorkerId, m.WorkerTitle, m.SessionId, m.Files, m.Checks, changes=m.Changes?.Files.Select(f=>new{f.Path,f.Kind}) })) : "";
         if(!resume && !preserveDraft){chat.Draft = ""; chat.DraftFiles.Clear();}
         chat.Status = coordinator.Name + " 판단 중";
-        var request = new ChatLine("나", "요청", message, Files: files) { IsResume=resume, Changes = new("no-edit", []) };
+        var request = new ChatLine(assigningPm?.Name??"나", "요청", message, Files: files) { Recipient=recipient,Model=assigningPm,PmActorRole=assigningPm==null?null:"프로젝트 PM", IsResume=resume, Changes = new("no-edit", []) };
         chat.Messages.Add(request); changed(chat);
         var ledger = chat.Messages.Where(m => m.Run != null && !m.Run.Closed).Select(m => m.Run!).LastOrDefault();
         // Older unfinished conversations stored only transcript records.
@@ -216,7 +216,8 @@ public sealed class WorkbenchRunner
             if(resume && ledger==null)recoveredFiles=chat.Messages.Take(chat.Messages.Count-1).LastOrDefault(m=>m.IsRequest && !m.IsResume)?.Files??[];
             files = recoveredFiles.Concat(files).DistinctBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToArray();
             bool canAmend = ledger != null && request.Run == null;
-            string Context() => userUpdates.Count == 0 ? "" : "\n이번 실행 중 사용자가 직접 추가한 지시:\n" + JsonSerializer.Serialize(userUpdates.Select(u => new { u.Revision, u.Text, files = u.Files.Select(f => f.Name) }));
+            string Context() => string.Concat(chat.Messages.Skip(chat.Messages.IndexOf(request)+1).Where(m=>m.Kind=="워커 직접 지시").Select(m=>"\n사용자가 워커에게 이미 전달한 지시: "+m.Recipient?.Title+" · "+m.Text)) + Updates();
+            string Updates() => userUpdates.Count == 0 ? "" : "\n이번 실행 중 사용자가 직접 추가한 지시:\n" + JsonSerializer.Serialize(userUpdates.Select(u => new { u.Revision, u.Text, files = u.Files.Select(f => f.Name) }));
             AdditionalInstruction[] AcceptInput(bool duringWork=false)
             {
                 var fresh = control.Drain();
@@ -467,7 +468,7 @@ public sealed class WorkbenchRunner
                 var assignment = $"{targetTitle} · {route.Message}";
                 Add(coordinator.Name, delivered ? "진행 중 지시" : "지시 전달 보류", assignment +
                     (string.IsNullOrWhiteSpace(route.Report) ? "" : "\n" + route.Report) +
-                    (delivered ? "" : "\n대상 턴이 종료되어 다음 판단에 포함합니다."), neon.SessionId, coordinator, assignment: assignment, workerTitle: targetTitle);
+                    (delivered ? "" : "\n대상 턴이 종료되어 다음 판단에 포함합니다."), neon.SessionId, coordinator, assignment: assignment, workerTitle: targetTitle,recipientWorker:jobs.FirstOrDefault(j=>j.Id==target?.id));
                 if (delivered) sentDirections.Add((target!.id, target.turn!, version, route.Message));
                 else deferredDirections.Add(assignment);
             }
@@ -519,7 +520,7 @@ public sealed class WorkbenchRunner
                         invalid = WorkerBatch.Validate(jobs, chat.Project, allowWrite);
                         if (invalid == null)
                         {
-                            var inputs = chat.Messages.Where(m => m.Author == "나" && (ReferenceEquals(m, request) ||
+                            var inputs = chat.Messages.Where(m => (m.Author == "나" || m.IsRequest) && (ReferenceEquals(m, request) ||
                                 ledger != null && m.RunId == ledger.Id || m.InputId != null && userUpdates.Any(u => u.Id == m.InputId))).ToArray();
                             foreach (var input in inputs)
                             {
@@ -840,7 +841,7 @@ public sealed class WorkbenchRunner
                                         var speaker=answer.FromProjectManager?answer.DecisionModel:coordinator;
                                         var role=answer.FromProjectManager?"프로젝트 PM":"세션 리더";
                                         Add(speaker?.Name??role,answer.Approved?"자동 승인":"권한 요청 조정",job.Title+" · "+answer.Description,
-                                            answer.FromLeader?neon.SessionId:null,speaker,role:role,approvalReason:answer.Description,sourceKey:permission.Request.Id);
+                                            answer.FromLeader?neon.SessionId:null,speaker,role:role,approvalReason:answer.Description,sourceKey:permission.Request.Id,recipientWorker:job);
                                     }
                                     continue;
                                 }

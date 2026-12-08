@@ -8,6 +8,11 @@ public sealed record Attachment(string Name, string Path, string Mime)
     public bool IsImage => Mime.StartsWith("image/", StringComparison.Ordinal);
 }
 
+public sealed record ChatRecipient(string Role,string ChatId,string Title,string? WorkerId=null)
+{
+    public string Prefix => Role=="프로젝트 PM"?"@프로젝트 PM":"@"+Role+"("+Title+")";
+}
+
 public sealed record ReportPreview(string? Summary, string? Question);
 
 public sealed record ChatLine(string Author, string Kind, string Text, string? SessionId = null,
@@ -43,6 +48,7 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     public string NavigationKey=>PmEventKey??("message/"+Time.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public bool PmAttention {get;init;}
     public bool PmApprovalPending {get;init;}
+    public ChatRecipient? Recipient {get;init;}
     public string? WorkerTitle { get; init; }
     public WorkerEffortRule[]? EffortRules { get; set; }
     public string? BatchId { get; init; }
@@ -51,7 +57,7 @@ public sealed record ChatLine(string Author, string Kind, string Text, string? S
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<CoordinatorProgress>? ProgressNotes { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsRequest=>Author=="나" && Kind=="요청";
+    public bool IsRequest=>Kind=="요청" && (Author=="나" || PmActorRole=="프로젝트 PM");
     public string? RunId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsReviewReport => Kind=="작업 보고" && (WorkAction=="review" || (WorkAction==null && Author=="검증 Astra"));
@@ -84,6 +90,39 @@ public sealed class Conversation
     public string Project { get; set; } = "";
     public bool AutomaticRecoveryUsed {get;set;}
     public string? PmRunKey {get;set;}
+
+    public bool MentionsUser(ChatLine line)
+    {
+        if(line.PmAttention)return true;
+        if(line.Recipient!=null)return line.Recipient.Role=="사용자";
+        if(line.Author=="나" || TranscriptPresentation.IsWorkerReport(line))return false;
+        if(line.Kind is "작업 완료" or "일회성 진척 보고" or "PM 점검 보고" or "PM 확인 필요" or "권한 확인 필요")return true;
+        if(line.PmEventKey!=null)return false;
+        if(TranscriptPresentation.IsCoordinatorOutcome(line) || line.Kind=="진행 중 답변")
+        {
+            for(int i=Messages.IndexOf(line)-1;i>=0;i--)
+                if(Messages[i].IsRequest || Messages[i].InputId!=null)return Messages[i].PmActorRole!="프로젝트 PM";
+            return true;
+        }
+        return false;
+    }
+
+    public (string Chat,string Report) ReportIdentity(ChatLine line)=>
+        Board!=null && line.PmSessionIds is [var child] && line.PmSourceMessageKey is {} key
+            ? (child,key) : (Id,line.PmSourceMessageKey??line.NavigationKey);
+
+    public static (bool Unread,int Mentions) UnreadAttention(IEnumerable<Conversation> chats)
+    {
+        var keys=new HashSet<(string,string)>();
+        bool unread=false;
+        foreach(var chat in chats.Where(c=>c.UnreadResultTag!=null))
+        {
+            unread=true;
+            foreach(var line in chat.Messages.Where(m=>m.PmUnread && chat.MentionsUser(m)))
+                keys.Add(chat.ReportIdentity(line));
+        }
+        return (unread,keys.Count);
+    }
 
     public ChatLine[] ReadReportsFrom(string childId,IEnumerable<ChatLine> seen)
     {
@@ -118,6 +157,7 @@ public sealed class Conversation
     public List<ChatLine> Messages { get; set; } = [];
     public List<Attachment> DraftFiles { get; set; } = [];
     public bool AllowFileEdits { get; set; } = true;
+    public ChatRecipient? DraftRecipient {get;set;}
     public string Draft { get; set; } = "";
 
     internal void PrepareReconnectedWorkspace()

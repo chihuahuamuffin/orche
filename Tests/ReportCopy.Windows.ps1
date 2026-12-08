@@ -1,5 +1,5 @@
 # Run under PowerShell -STA with a published app and the local test provider.
-param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld,[switch]$LayoutOnly,[switch]$LongPaste,[switch]$MessageTime,[switch]$LimitNotice)
+param([Parameter(Mandatory)][string]$AppPath,[Parameter(Mandatory)][string]$FixturePath,[switch]$CheckOld,[switch]$LayoutOnly,[switch]$LongPaste,[switch]$MessageTime,[switch]$LimitNotice,[switch]$DraftImage,[switch]$HoverImage)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 # OLE clipboard proxies may lose their contents as soon as the app takes ownership.
@@ -69,10 +69,18 @@ if($MessageTime){
     $created=$now.AddHours(-3)
     $doc.Messages=@(
         @{Author='나';Kind='요청';Text='작성 시각 확인';Time=$now.AddMinutes(-3).ToString('o')}
+        @{Author='실행기';Kind='승인 처리';Text='정렬 확인';Time=$now.ToString('o')}
+        @{Author='Codex';Kind='직접 답변';Text='열 정렬 확인';Time=$now.ToString('o')}
         @{Author='Neon';Kind='직접 답변';Text='갱신된 답변';Time=$created.ToString('o');ReportUpdatedAt=$now.ToString('o')}
         @{Author='Neon';Kind='직접 답변';Text='한 시간 경계';Time=$now.AddMinutes(-60).AddSeconds(15).ToString('o')}
         @{Author='Neon';Kind='직접 답변';Text='어제 답변';Time=$now.AddDays(-1).ToString('o')}
     )
+}
+if($DraftImage){
+    $file=Join-Path $root 'capture.png'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Assets/Gemini.png') -Destination $file
+    $doc.Draft='작성 중인 질문'
+    $doc.DraftFiles=@(@{Name='capture.png';Path=$file;Mime='image/png'})
 }
 if($LayoutOnly){
     $longCell='줄이 바뀌어도 같은 셀에서 계속 읽을 수 있습니다. '*9
@@ -103,7 +111,7 @@ with sqlite3.connect(p/'state'/'workbench.db') as db:
 if($LASTEXITCODE){throw 'fixture preparation failed'}
 $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $AppPath).Path)
 $start.UseShellExecute=$false
-$start.WindowStyle=if($LongPaste){'Normal'}else{'Hidden'}
+$start.WindowStyle=if($LongPaste -or $DraftImage){'Normal'}else{'Hidden'}
 $start.ArgumentList.Add('--project');$start.ArgumentList.Add($project)
 $start.Environment['NEON_WORKBENCH_STATE']=$state
 $start.Environment['NEON_WORKBENCH_AGY']=$start.Environment['NEON_WORKBENCH_CODEX']=(Resolve-Path $FixturePath).Path
@@ -131,6 +139,60 @@ try{
     $window=$type::FromHandle($instance.MainWindowHandle)
     WaitFor { FindName $window '응답 전문 복사' } 'whole response copy'
     $main=@(FindId $window 'Transcript')[0]
+    if($DraftImage){
+        WaitFor {@(FindId $window 'DraftImageThumbnail').Count} 'decoded draft thumbnail'
+        $thumb=@(FindId $window 'DraftImageThumbnail')[0]
+        if($HoverImage){
+            Add-Type -Name HoverMouse -Namespace OrcheTest -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point p);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+"@
+            $hwnd=$instance.MainWindowHandle
+            $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            [void][OrcheTest.HoverMouse]::SetWindowPos($hwnd,[IntPtr](-1),$($area.Left+30),$($area.Top+30),[Math]::Min(1050,$area.Width),[Math]::Min(720,$area.Height),64)
+            [void](New-Object -ComObject WScript.Shell).AppActivate($instance.Id)
+            Start-Sleep -Milliseconds 500
+            $old=[Windows.Forms.Cursor]::Position
+            function MoveTo([int]$x,[int]$y){
+                $point=[Drawing.Point]::new($x,$y)
+                $screen=[Windows.Forms.SystemInformation]::VirtualScreen
+                $dx=[uint32][Math]::Ceiling(($x-$screen.Left)*65536.0/$screen.Width)
+                $dy=[uint32][Math]::Ceiling(($y-$screen.Top)*65536.0/$screen.Height)
+                [OrcheTest.HoverMouse]::mouse_event(0xC001,$dx,$dy,0,[UIntPtr]::Zero)
+                WaitFor {[Windows.Forms.Cursor]::Position -eq $point} "mouse arrival at $point"
+                if([Windows.Forms.Cursor]::Position -ne $point -or [OrcheTest.HoverMouse]::GetAncestor([OrcheTest.HoverMouse]::WindowFromPoint($point),2) -ne $hwnd){throw "Pointer at $([Windows.Forms.Cursor]::Position), target $point, window $hwnd, hit $([OrcheTest.HoverMouse]::GetAncestor([OrcheTest.HoverMouse]::WindowFromPoint($point),2))"}
+            }
+            function CheckPointer($bounds){
+                $position=[Windows.Forms.Cursor]::Position
+                if(!$bounds.Contains($position.X,$position.Y) -or [OrcheTest.HoverMouse]::GetAncestor([OrcheTest.HoverMouse]::WindowFromPoint($position),2) -ne $hwnd){throw "Pointer left the target: $position, expected $bounds"}
+            }
+            try{
+                $rect=$thumb.Current.BoundingRectangle
+                MoveTo ($rect.Right+12) ($rect.Top+15)
+                WaitFor {!(FindName $window 'capture.png 첨부 제거')} 'pointer outside thumbnail'
+                MoveTo ($rect.Left+$rect.Width/2) ($rect.Top+$rect.Height/2)
+                WaitFor {CheckPointer $rect; FindName $window 'capture.png 첨부 제거'} 'pointer over thumbnail'
+                $button=(FindName $window 'capture.png 첨부 제거').Current.BoundingRectangle
+                if(!$rect.Contains($button) -or $button.Left -lt $rect.Left+$rect.Width/2 -or $button.Top -gt $rect.Top+$rect.Height/2){throw 'Remove button outside top right'}
+                MoveTo ($button.Left+$button.Width/2) ($button.Top+$button.Height/2)
+                CheckPointer $button
+                [OrcheTest.HoverMouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                [OrcheTest.HoverMouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                Write-Output "Physical mouse clicked upper-right remove button ($button) on thumbnail ($rect)"
+            }finally{[Windows.Forms.Cursor]::Position=$old}
+        }else{
+            $thumb.SetFocus()
+            WaitFor {FindName $window 'capture.png 첨부 제거'} 'keyboard reveal'
+            Click (FindName $window 'capture.png 첨부 제거')
+        }
+        WaitFor {!(Test-Path -LiteralPath $file) -and !@(FindId $window 'DraftImageThumbnail').Count} 'removed draft attachment'
+        $box=@(FindId $window 'Composer')[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if($box.Current.Value -ne '작성 중인 질문'){throw 'Draft text lost'}
+        Write-Output 'PASS decoded image thumbnail, direct removal and draft preservation'
+        return
+    }
     if($LimitNotice){
         WaitFor {(@(FindId $window 'LeaderQuotaWarning')[0]).Current.Name -like '*주간 잔여 0%*초기화 예정*'} 'selected leader exhausted window'
         WaitFor {(FindName $main '검증 확인 필요') -and (FindName $main "완료 처리에 필요한 검증이 남아 있습니다.`nbuild-assembly-csharp, hierarchy-virtualization-review")} 'actual finish gate visible'
@@ -140,13 +202,22 @@ try{
     }
     if($MessageTime){
         $createdLabel=if($created.Date -eq $now.Date){$created.ToString('HH:mm')}else{'어제 '+$created.ToString('HH:mm')}
-        WaitFor {(FindName $main $createdLabel) -and (FindName $main ('업데이트됨 · '+$now.ToString('HH:mm'))) -and (FindName $main '· 방금')} 'creation and update timestamps'
+        $chat=$main
+        $orche=(FindName $chat 'Orche').Current.BoundingRectangle
+        $codex=(FindName $chat 'Codex').Current.BoundingRectangle
+        $message=(FindName $chat '열 정렬 확인').Current.BoundingRectangle
+        if($orche.Width -le 0 -or $codex.Width -le 0 -or $message.Width -le 0 -or [Math]::Abs($orche.Left-$codex.Left) -gt 1 -or [Math]::Abs($codex.Left-$message.Left) -gt 1){throw "Author column mismatch: $orche / $codex / $message"}
+        $editedLabel='('+$now.ToString($(if($created.Date -eq $now.Date){'HH:mm'}else{'yyyy.MM.dd HH:mm'}))+' 갱신)'
+        WaitFor {(FindName $main $createdLabel) -and (FindName $main $editedLabel)} 'creation and update timestamps'
+        $a=(FindName $main $createdLabel).Current.BoundingRectangle
+        $b=(FindName $main $editedLabel).Current.BoundingRectangle
+        if($b.Left -lt $a.Right-1 -or [Math]::Abs($b.Top-$a.Top) -gt 2){throw 'Update timestamp should follow the creation time on the same line'}
         if(!(FindName $main ('어제 '+$now.ToString('HH:mm')))){throw 'missing previous-day label'}
         WaitFor {FindName $main '· 59분 전'} 'recent timestamp'
         $deadline=[DateTimeOffset]::Now.AddSeconds(20)
         while((FindName $main '· 59분 전') -and [DateTimeOffset]::Now -lt $deadline){Start-Sleep -Milliseconds 200}
         if(FindName $main '· 59분 전'){throw 'relative timestamp remained after one hour'}
-        Write-Output 'PASS message timestamp, separate updated timestamp, yesterday and live expiry at 60 minutes'
+        Write-Output 'PASS message timestamp, inline updated timestamp, yesterday and live expiry at 60 minutes'
         return
     }
     if($LongPaste){

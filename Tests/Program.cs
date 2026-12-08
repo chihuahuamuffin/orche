@@ -28,7 +28,7 @@ if(args.FirstOrDefault() is "acp" or "exec")
     return;
 }
 
-if(args is ["--mirror-fixture",var mirrorState,var mirrorProject])
+if(args is ["--mirror-fixture" or "--ordinary-badge-fixture",var mirrorState,var mirrorProject])
 {
     using var db=new ConversationStore(mirrorState);
     var pm=new Conversation{Project=mirrorProject,Title="프로젝트 PM",Board=new(),UnreadResultTag="pm"};
@@ -38,6 +38,7 @@ if(args is ["--mirror-fixture",var mirrorState,var mirrorProject])
     child.Messages.Add(result);
     pm.Messages.Add(new("실행기","작업 완료",result.Text){Time=result.Time.AddSeconds(-2),PmSessionIds=[child.Id],PmSourceMessageKey=result.NavigationKey,PmEventKey="mirror",PmUnread=true});
     pm.Messages.Add(new("실행기","독립 보고","별도 작업의 결과"){Time=result.Time.AddSeconds(-1),PmEventKey="other",PmUnread=true});
+    if(args[0]=="--ordinary-badge-fixture"){child.UnreadResultTag=null;result.PmUnread=false;pm.Messages[0].PmUnread=false;}
     db.Save(pm);db.Save(child);return;
 }
 if(args is ["--unread-nav-fixture",var navState,var navProject])
@@ -132,6 +133,7 @@ if(args is ["--pm-report-fixture",var operation,var statePath])
     else if(watch.Reports.Count!=0 || pm.Messages.Count(m=>m.Kind=="일회성 진척 보고")!=1)throw new Exception("expected exactly one delivery");
     return;
 }
+if(args is ["--notification-cases"]){NotificationCases.Verify();Console.WriteLine("PASS notification and mention cases");return;}
 if(args is ["--pm-signatures"]){PmApprovalSignatureCases.Verify(Path.GetFullPath("."));return;}
 if(args is ["--completion-cases"]){await CompletionCases.Run([]);return;}
 

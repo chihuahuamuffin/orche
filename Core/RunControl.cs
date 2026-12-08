@@ -6,6 +6,7 @@ public sealed record AdditionalInstruction(string Id, long Revision, string Text
 
 public sealed record WorkerPermission(string Worker,string Kind,string Directory,string Details,string Scope)
 {
+    public string? WorkerId {get;init;}
     public string Id {get;init;}=Guid.NewGuid().ToString("N");
 }
 public sealed record PermissionAnswer(bool Approved,string? Feedback=null,bool FromProjectManager=false,bool FromLeader=false,ModelChoice? DecisionModel=null,string? Reason=null)
@@ -45,5 +46,11 @@ public sealed class RunControl
     }
     internal bool HasInput { get { lock (gate) return input.Count > 0; } }
     public void Stop() { lock (gate) { stopped = true; input.Clear(); } InputReady?.Invoke(); }
+    public bool CanAddress(string id)=>Active.TryGetValue(id,out var turn) && turn.Active;
+    public async Task<bool> AddressWorker(string id,string message,Attachment[] files,CancellationToken ct)
+    {
+        if(!Active.TryGetValue(id,out var turn) || turn.TurnId is not {} expected)return false;
+        return await turn.Steer(expected,message,files,ct);
+    }
     internal ConcurrentDictionary<string, AstraTurn> Active { get; } = new();
 }

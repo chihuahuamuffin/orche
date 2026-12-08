@@ -138,6 +138,7 @@ internal static class WorkerBatch
                 string cwd=job.WorkingDirectory??project;
                 async Task<PermissionAnswer> Review(WorkerPermission request,CancellationToken token)
                 {
+                    request=request with {WorkerId=job.Id};
                     var review=new PermissionReview(request,token);
                     Send(new(index,Permission:review));
                     PermissionAnswer? resolved=null;
@@ -152,13 +153,12 @@ internal static class WorkerBatch
                 }
                 AstraTurn OpenTurn()=>new AstraTurn(cwd,detail=>Send(new(index,Detail:detail)),(session,id)=>Send(new(index,Session:session,Turn:id)),
                     update=>Send(new(index,Detail:"진행 설명 도착",PublicUpdate:update)),(info,failed)=>Send(new(index,ActionInfo:info,FailedAction:failed)));
-                control.Active[job.Id]=turn;
                 await using var turn=OpenTurn();
+                control.Active[job.Id]=turn;
                 WorkerAnswer answer;
                 try{answer=await turn.Run(cwd,brief,job.Action=="edit" || job.IsolatedCheck || job.ReviewProject!=null,
                     job.AssignedModel ?? throw new InvalidOperationException("작업 모델이 지정되지 않았습니다."),inputFiles,group.Token,job.ReviewProject,ask:control.AskPermission==null?null:Review,workerTitle:job.Title,canApproveWrites:job.Action=="edit");}
                 finally{control.Active.TryRemove(job.Id,out _);}
-                Send(new(index,Answer:answer));
                 if(job.Action=="review" && job.WorkingDirectory!=null && criteria!=null &&
                     WorkbenchRunner.ReadReview(answer.Report).Checks is {} checks)
                 {
@@ -191,6 +191,7 @@ internal static class WorkerBatch
                         finally{control.Active.TryRemove(job.Id,out _);}
                     }
                 }
+                Send(new(index,Answer:answer));
             }
             catch(Exception) when(group.IsCancellationRequested){Send(new(index,Cancelled:true));}
             catch(Exception ex){Send(new(index,Error:ex.Message));}

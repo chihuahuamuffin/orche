@@ -44,7 +44,8 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<Conversation> importingFiles=new();
     private bool painting, closing;
     private bool exitRequested;
-    private bool composingText,enterCommittedComposition;
+    private bool composingText, compositionEnterDown, enterCommittedComposition;
+    private int composerFocusVersion;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer draftTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer activityTimer, messageClock;
     private ChatLine? selectedWorker, inspectedRequest;
@@ -108,13 +109,12 @@ public sealed partial class MainWindow : Window
         activityTimer.Tick+=(_,_)=>UpdateLiveActivity();
         draftTimer.IsRepeating=false;draftTimer.Tick+=(_,_)=>{if(current!=null)store.Save(current);};
         Composer.TextCompositionStarted+=(_,_)=>composingText=true;
-        Composer.TextCompositionEnded+=(_,_)=>{
-            composingText=false;
-            // The Korean IME may commit before WinUI routes the same Enter key down.
-            enterCommittedComposition=KeyDown(VirtualKey.Enter);
+        Composer.TextCompositionEnded+=(_,_)=>ComposerCompositionEnded();
+        Composer.PreviewKeyUp+=(_,e)=>{if(IsEnter(e))enterCommittedComposition=false;};
+        Composer.LostFocus+=(_,_)=>{
+            composingText=compositionEnterDown=enterCommittedComposition=false;
+            composerFocusVersion++;
         };
-        Composer.PreviewKeyUp+=(_,e)=>{if(e.Key==VirtualKey.Enter || e.OriginalKey==VirtualKey.Enter)enterCommittedComposition=false;};
-        Composer.LostFocus+=(_,_)=>{composingText=false;enterCommittedComposition=false;};
         Composer.Paste+=PasteText;
         Composer.PreviewKeyDown+=ComposerEnter;
         Composer.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler(InputKey),true);
@@ -351,6 +351,7 @@ public sealed partial class MainWindow : Window
             }
             ThreadList.SelectedItem=selection;
             DrawPmBoard();
+            PmBadgeChanged?.Invoke();
             SearchEmpty.Visibility=ToVisibility(groups.Count==0 && query.Length>0);
         }
         finally{painting=false;}
@@ -366,6 +367,7 @@ public sealed partial class MainWindow : Window
     private void EditDraft(object sender,TextChangedEventArgs e)
     {
         if(painting || current==null)return;
+        if(current.DraftRecipient is {} target && !Composer.Text.StartsWith(target.Prefix+" ",StringComparison.Ordinal))current.DraftRecipient=null;
         current.DraftRevision++;
         if(Composer.Text.Length>0)current.SuggestedQuestion=null;
         current.Draft=Composer.Text;draftTimer.Stop();draftTimer.Start();Controls();QueueMentions();
@@ -495,10 +497,14 @@ public sealed partial class MainWindow : Window
     private bool CanResume(Conversation chat,ChatLine line)=>current==chat && !closing && !exitRequested && !runs.ContainsKey(chat) &&
         chat.Status is ("중지됨" or "중단됨") && line.Author=="실행기" && line.Kind is ("중지" or "복구") &&
         ReferenceEquals(LastRunMessage(chat),line) && chat.Messages.Any(m=>m.IsRequest);
-    private async Task Send(ChatLine? resumeFrom=null, Conversation? scheduled=null, PmTask? assignment=null,bool namedResume=false,string? recoveryInstruction=null,string? userInstruction=null,Attachment[]? userFiles=null,bool userResume=false)
+    private async Task Send(ChatLine? resumeFrom=null, Conversation? scheduled=null, PmTask? assignment=null,bool namedResume=false,string? recoveryInstruction=null,string? userInstruction=null,Attachment[]? userFiles=null,bool userResume=false,ChatRecipient? recipient=null)
     {
         var c=scheduled??current;
         if(c==null || closing || exitRequested)return;
+        if(scheduled==null && resumeFrom==null && c.DraftRecipient is {} selected && Composer.Text.StartsWith(selected.Prefix+" ",StringComparison.Ordinal))
+        {await SendMention(c,selected);return;}
+        bool direct=scheduled==null || recipient!=null && assignment==null;
+        bool preserveTargetDraft=recipient!=null;
         bool resume=namedResume || resumeFrom!=null || (userInstruction==null && assignment!=null && c.Messages.Any(m=>m.IsRequest));
         if(resumeFrom!=null?!CanResume(c,resumeFrom):scheduled==null && importingFiles.Contains(c))return;
         var prompt=userInstruction??(resume?recoveryInstruction??assignment?.RecoveryInstruction??(c.Status=="완료"?"이 대화에서 남은 작업을 이어서 진행해 주세요. 완료한 작업은 반복하지 말고 남은 일이 없으면 알려주세요.":"중단된 작업을 이어서 진행해 주세요."):assignment?.Prompt??Composer.Text);
@@ -506,12 +512,12 @@ public sealed partial class MainWindow : Window
             prompt+="\n\n재개 지시:\n"+firstDispatchInstruction;
         var files=userInstruction!=null?userFiles??[]:resume?Array.Empty<Attachment>():assignment?.Files??c.DraftFiles.ToArray();
         if(string.IsNullOrWhiteSpace(prompt) && files.Length==0)return;
-        if(scheduled==null)c.AutomaticRecoveryUsed=false;
+        if(direct)c.AutomaticRecoveryUsed=false;
         bool recovering=recoveryInstruction!=null || assignment?.RecoveryInstruction!=null;
         if(assignment!=null)assignment.RecoveryInstruction=null;
-        if(!resume && scheduled==null && files.Length==0)
+        if(!resume && direct && files.Length==0)
         {
-            string? receipt=DecidePmApprovals(c,Composer.Text);
+            string? receipt=DecidePmApprovals(c,prompt);
             string kind="승인 처리";
             if(receipt==null && SessionNames.ResumeCommand(prompt) is {Length:>0} sessionName)
             {
@@ -519,10 +525,9 @@ public sealed partial class MainWindow : Window
             }
             if(receipt!=null)
             {
-                c.Messages.Add(new("나","세션 지시",prompt));
+                c.Messages.Add(new("나","세션 지시",prompt){Recipient=recipient});
                 c.Messages.Add(new("실행기",kind,receipt));
-                c.Draft="";c.SuggestedQuestion=null;store.Save(c);
-                painting=true;Composer.Text="";painting=false;DrawList();DrawCurrent();
+                if(!preserveTargetDraft){c.Draft="";c.SuggestedQuestion=null;painting=true;Composer.Text="";painting=false;}store.Save(c);DrawList();DrawCurrent();
                 return;
             }
         }
@@ -530,26 +535,26 @@ public sealed partial class MainWindow : Window
         {
             if(run.Cancellation.IsCancellationRequested)return;
             if(!run.Control.Post(prompt,files,u=>{
-                c.Messages.Add(new("나","추가 지시",prompt,Files:files){InputId=u.Id,RunId=c.Messages.LastOrDefault(m=>m.IsRequest)?.RunId});
-                c.Draft="";c.DraftFiles.Clear();store.Save(c);
+                c.Messages.Add(new("나","추가 지시",prompt,Files:files){Recipient=recipient,InputId=u.Id,RunId=c.Messages.LastOrDefault(m=>m.IsRequest)?.RunId});
+                if(!preserveTargetDraft){c.Draft="";c.DraftFiles.Clear();}store.Save(c);
             }))return;
-            if(scheduled==null)RecordDirectInstruction(c,prompt);
             run.Thought=run.Preview="";UpdateLivePreview();
-            painting=true;Composer.Text="";painting=false;DrawCurrent();return;
+            if(!preserveTargetDraft && current==c){painting=true;Composer.Text="";painting=false;}DrawCurrent();return;
         }
-        if(scheduled==null && FindPmTask(c) is {} managed)
+        if(direct && FindPmTask(c) is {} managed)
         {
             var task=managed.Task;
             if(!resume)
             {
+                if(recipient!=null)task.UserRecipient=recipient;
                 task.UserInstruction=task.UserInstruction==null?prompt:task.UserInstruction+"\n\n"+prompt;
                 task.UserFiles=task.UserFiles.Concat(files).DistinctBy(f=>f.Path,StringComparer.OrdinalIgnoreCase).ToArray();
-                RecordDirectInstruction(c,prompt);
             }
+            var previousState=task.State;
             managed.Manager.Board!.Resume(task);
-            if(resume)QueueResumeReply(managed.Manager,task,c);
+            if(previousState!=task.State)QueueResumeReply(managed.Manager,task,c);
             store.Save(managed.Manager);
-            if(!resume)
+            if(!resume && !preserveTargetDraft)
             {
                 c.Draft="";c.DraftFiles.Clear();c.SuggestedQuestion=null;store.Save(c);
                 painting=true;Composer.Text="";painting=false;
@@ -560,11 +565,12 @@ public sealed partial class MainWindow : Window
         }
         if(c.Board==null && ManagerOf(c) is {} supervisor && supervisor.Board!.Watch.Incidents.Remove(c.Id))
             store.Save(supervisor);
-        if(scheduled==null && !resume)RecordDirectInstruction(c,prompt);
         var resumeManager=c.Board==null?ManagerOf(c):null;
         bool waited=assignment?.WaitedForSlot==true;
         if(assignment!=null)assignment.WaitedForSlot=false;
-        var parent=assignment?.ResumeReplyTo??((userResume || resumeFrom!=null) && resumeManager!=null?StoppedReport(resumeManager,c):null);
+        bool resumingByUser=userResume || resumeFrom!=null ||
+            ((direct || userInstruction!=null) && IsStoppedSession(c));
+        var parent=assignment?.ResumeReplyTo??(resumingByUser && resumeManager!=null?StoppedReport(resumeManager,c):null);
         if(!recovering || parent!=null || c.PmRunKey==null)c.PmRunKey=Guid.NewGuid().ToString("N");
         if(!resume && userInstruction==null)c.Draft=prompt;
         bool first=c.Messages.Count==0 && !c.TitleManuallySet;
@@ -576,7 +582,7 @@ public sealed partial class MainWindow : Window
             store.Save(c);
             ReportChild(resumeManager,c,parent+"/resume","작업 재개","사용자의 요청으로 실행을 시작했습니다.",replyTo:parent,unread:waited);
         }
-        if(parent==null && resumeManager!=null && (waited || userResume || resumeFrom!=null))
+        if(parent==null && resumeManager!=null && (waited || resumingByUser))
             ReportChild(resumeManager,c,RunReportKey(c)+"/start",waited?"작업 시작":"작업 재개",waited?"대기하던 작업이 실행을 시작했습니다.":"사용자의 요청으로 실행을 시작했습니다.",unread:waited);
         if(assignment!=null && resumeManager!=null)store.Save(resumeManager);
         if(c==current){draftTimer.Stop();Controls();selectedWorker=null;followLatest=true;Footer.Visibility=Visibility.Collapsed;}
@@ -604,7 +610,7 @@ public sealed partial class MainWindow : Window
                 store.Save(t);DrawList();if(t==current)DrawCurrent();
             }
             if(first)_=Suggest(c,true,string.IsNullOrWhiteSpace(prompt)?string.Join(", ",files.Select(f=>f.Name)):prompt,null);
-            await new WorkbenchRunner(ReadApiKey).Run(c,prompt,files,c.AllowFileEdits,store.DirectoryPath,Changed,run.Cancellation.Token,update=>ShowActivity(run,update),run.Control,resume,projectOverview:()=>ProjectOverview(c),resumeSession:(q,instruction)=>ResumeProjectSession(c,q,instruction,byUser:false),reportTargetExists:id=>ProjectSessions(c).Any(s=>s.Id==id && s.Id!=c.Id),preserveDraft:userInstruction!=null);
+            await new WorkbenchRunner(ReadApiKey).Run(c,prompt,files,c.AllowFileEdits,store.DirectoryPath,Changed,run.Cancellation.Token,update=>ShowActivity(run,update),run.Control,resume,projectOverview:()=>ProjectOverview(c),resumeSession:(q,instruction)=>ResumeProjectSession(c,q,instruction,byUser:false),reportTargetExists:id=>ProjectSessions(c).Any(s=>s.Id==id && s.Id!=c.Id),preserveDraft:userInstruction!=null,recipient:recipient??(assignment!=null?new("세션 리더",c.Id,c.Title):null),assigningPm:assignment!=null && userInstruction==null?resumeManager?.Coordinator:null);
         }
         catch(Exception ex)
         {
@@ -635,7 +641,7 @@ public sealed partial class MainWindow : Window
             {
                 DrawList();if(c==current)DrawCurrent();
                 if(background && c.Board!=null && c.Messages.LastOrDefault() is {} pmResult &&
-                    (pmResult.Notification?.Question is {Length:>0} || pmResult.Kind=="크레딧 소진"))BackgroundResult?.Invoke(c);
+                    (pmResult.PmAttention || pmResult.Kind=="권한 확인 필요" || pmResult.Kind=="미해결 보고" && pmResult.Notification?.Question is {Length:>0} || pmResult.Kind=="크레딧 소진"))BackgroundResult?.Invoke(c);
                 if(c.Messages.LastOrDefault() is {} answer && TranscriptPresentation.IsCoordinatorOutcome(answer) && c.Status is ("완료" or "미해결"))
                     _=Suggest(c,false,c.Messages.LastOrDefault(m=>m.Author=="나")?.Text??prompt,answer);
             }
@@ -665,7 +671,7 @@ public sealed partial class MainWindow : Window
                 ReadMirroredReports(current,[line]);
                 ResultRead?.Invoke(TrayIcon.AlertTag(current.Id,line.NavigationKey));
             }
-            if(changed){store.Save(current);if(current.Board!=null)PmBadgeChanged?.Invoke();UpdateLatestButton();}
+            if(changed){store.Save(current);RefreshMessageTimes();DrawList();UpdateLatestButton();}
             if(current.Messages.Any(m=>m.PmUnread))return;
         }
         if(!tracked && (!followTranscriptEnd || ChatScroll.ScrollableHeight-ChatScroll.VerticalOffset>EndTolerance))return;
@@ -715,14 +721,40 @@ public sealed partial class MainWindow : Window
     private static bool KeyDown(VirtualKey key)=>
         (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key)&Windows.UI.Core.CoreVirtualKeyStates.Down)!=0;
 
+    private static bool IsEnter(KeyRoutedEventArgs e)=>
+        e.Key==VirtualKey.Enter || e.OriginalKey==VirtualKey.Enter || e.KeyStatus.ScanCode==0x1c;
+
+    private void ComposerCompositionEnded()
+    {
+        composingText=false;
+        bool committedWithEnter=compositionEnterDown || KeyDown(VirtualKey.Enter);
+        compositionEnterDown=false;
+        if(!committedWithEnter || KeyDown(VirtualKey.Shift) || KeyDown(VirtualKey.Menu) || enterCommittedComposition)return;
+        // The IME can finish before WinUI routes Enter, or consume the key itself.
+        enterCommittedComposition=true;
+        if(System.Windows.Forms.InputLanguage.CurrentInputLanguage.Culture.TwoLetterISOLanguageName!="ko")return;
+        long selection=chatSelectionVersion;
+        int focus=composerFocusVersion;
+        DispatcherQueue.TryEnqueue(async ()=>{
+            if(selection==chatSelectionVersion && focus==composerFocusVersion && Composer.Text.Length>0)
+                await Send();
+        });
+    }
+
     private async void ComposerEnter(object sender,KeyRoutedEventArgs e)
     {
+        if(IsEnter(e))
+        {
+            if(KeyDown(VirtualKey.Shift) || KeyDown(VirtualKey.Menu))return;
+            if(enterCommittedComposition){e.Handled=true;return;}
+            if(composingText){compositionEnterDown=true;return;}
+        }
         if(!composingText && MentionKey(e))return;
         if(e.Key!=VirtualKey.Enter || e.OriginalKey!=VirtualKey.Enter || composingText ||
             KeyDown(VirtualKey.Shift) || KeyDown(VirtualKey.Menu))return;
 
         e.Handled=true;
-        if(enterCommittedComposition || e.KeyStatus.WasKeyDown)return;
+        if(e.KeyStatus.WasKeyDown)return;
         if(Composer.Text.Length==0 && VisibleSuggestion is {Length:>0} suggestion)
         {
             Composer.Text=suggestion;
@@ -812,6 +844,15 @@ public sealed partial class MainWindow : Window
         catch{if(!target.DraftFiles.Any(f=>f.Path==path))File.Delete(path);throw;}
         if(target==current)DrawCurrent();
     }
+    private void RemoveDraftAttachment(Conversation chat,Attachment file)
+    {
+        if(current!=chat || !chat.DraftFiles.Remove(file))return;
+        store.Save(chat);
+        DrawCurrent();
+        try{File.Delete(file.Path);}
+        catch(Exception ex){Notify(ex.Message);}
+    }
+
     private async void Preview(Attachment f,bool draft,Action? onOpenFailed=null)
     {
         var originChat=current;
@@ -858,8 +899,7 @@ public sealed partial class MainWindow : Window
             else display=Text(f.Name+" · "+new FileInfo(f.Path).Length+" bytes");
             var dlg=new ContentDialog{XamlRoot=Surface.XamlRoot,Title=f.Name,Content=display,CloseButtonText="닫기",SecondaryButtonText=draft?"첨부 제거":""};
             if(!IsCurrent())return;
-            if(await dlg.ShowAsync()==ContentDialogResult.Secondary && originChat.DraftFiles.Remove(f))
-            {store.Save(originChat);File.Delete(f.Path);DrawCurrent();}
+            if(await dlg.ShowAsync()==ContentDialogResult.Secondary)RemoveDraftAttachment(originChat,f);
         }
         catch(Exception ex)
         {

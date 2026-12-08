@@ -21,16 +21,20 @@ public sealed class SidebarEntry(Conversation chat) : System.ComponentModel.INot
     public bool IsRunning { get; private set; }
     public Visibility ActivityVisibility=>IsRunning?Visibility.Visible:Visibility.Collapsed;
     private bool HasUnreadResult { get; set; }
-    public string UnreadLabel=>chat.Status=="완료"?"읽지 않은 응답":"확인이 필요한 결과";
-    public Visibility UnreadVisibility=>HasUnreadResult && !IsRunning?Visibility.Visible:Visibility.Collapsed;
+    private bool mention;
+    public string UnreadLabel=>mention?"읽지 않은 내 멘션":"읽지 않은 새 메시지";
+    public Visibility MentionVisibility=>mention?Visibility.Visible:Visibility.Collapsed;
+    public Visibility DotVisibility=>mention?Visibility.Collapsed:Visibility.Visible;
+    public Visibility UnreadVisibility=>HasUnreadResult?Visibility.Visible:Visibility.Collapsed;
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public void Update(string meta,bool selected,bool running)
     {
         var indicator=selected?Visibility.Visible:Visibility.Collapsed;
         bool unread=chat.UnreadResultTag!=null;
-        if(Title==chat.Title && Meta==meta && Indicator==indicator && IsRunning==running && HasUnreadResult==unread)return;
+        bool nextMention=unread && chat.Messages.Any(m=>m.PmUnread && chat.MentionsUser(m));
+        if(mention==nextMention && Title==chat.Title && Meta==meta && Indicator==indicator && IsRunning==running && HasUnreadResult==unread)return;
         Title=chat.Title;Meta=meta;Indicator=indicator;IsRunning=running;
-        HasUnreadResult=unread;
+        HasUnreadResult=unread;mention=nextMention;
         PropertyChanged?.Invoke(this,new(string.Empty));
     }
     public override string ToString()=>AccessibleName;

@@ -95,12 +95,18 @@ try{
     if($DirectActionOnly){
         SetDraft '세 가지 가설을 조사해줘.'
         Click (ById 'SendButton')
-        WaitFor 'own instruction recorded quietly' {EventKey '사용자 지시' 'read'}
+        WaitFor 'child run started' {(ById 'StopButton').Current.IsEnabled}
+        SetDraft '진행 중인 조사 범위를 유지해'
+        Click (ById 'SendButton')
+        WaitFor 'follow-up accepted in child' {ByName '진행 중인 조사 범위를 유지해'}
         Click (ById 'StopButton')
         WaitFor 'own stop recorded quietly' {EventKey '사용자 중지' 'read'}
-        Click (ByName '작업 재개')
+        SetDraft '마저 진행 좀 해'
+        Click (ById 'SendButton')
         WaitFor 'immediate resume recorded quietly' {EventKey '작업 재개' 'read'}
-        Write-Output 'PASS direct instruction, stop and immediate resume remain audit-only'
+        if((EventKey '작업 재개' 'read') -ne ((EventKey '사용자 중지' 'read')+'/resume')){throw 'resume did not reference the stop'}
+        if((EventKey '사용자 지시' 'read') -or (EventKey '사용자 지시' 'unread')){throw 'instruction copied into PM'}
+        Write-Output 'PASS direct child input resumes the stopped run without a PM instruction echo'
         return
     }
     if($MirrorOnly -or $MarkReadOnly){
@@ -185,7 +191,7 @@ public class RowMenuTest {
         WaitFor 'jumped back to an unread report' {(AtReadingPosition '진척 보고 20') -or (AtReadingPosition '진척 보고 60')}
         if(AtReadingPosition '진척 보고 20'){Click (ById 'UnreadMessageButton')}
         WaitFor 'next updated report in viewport' {AtReadingPosition '진척 보고 60'}
-        WaitFor 'update marker visible' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '업데이트됨 · *' -and !$_.Current.IsOffscreen}}
+        WaitFor 'update marker visible' {$window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '(* 갱신)' -and !$_.Current.IsOffscreen}}
         Write-Output 'PASS first unread viewport, divider, next unread jump and inline update label'
         return
     }
@@ -288,9 +294,12 @@ public class RowMenuTest {
     }
     if($ResumeReplyOnly){
         Click (ByName '프로젝트 PM 열기')
-        Click (ById 'PmBoardTab')
-        Click (ByName '팝업 미종료 원인 파악 재개')
+        Click (ByName '팝업 미종료 원인 파악 세션 열기')
+        SetDraft '중단된 조사를 이어서 진행해'
+        Click (ById 'SendButton')
+        Click (ByName '프로젝트 PM 열기')
         WaitFor 'own resume is recorded without unread' {EventKey '재개 대기' 'read'}
+        $queuedKey=EventKey '재개 대기' 'read'
         Click (ById 'PmChatTab')
         WaitFor 'resume reply linked to interrupted report' {
             $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -like '↳ 작업 중단*팝업 미종료*'}
@@ -300,7 +309,7 @@ public class RowMenuTest {
         WaitFor 'queued reply'  {ByName '팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'}
         Click (ById 'PmBoardTab')
         [IO.File]::WriteAllText((Join-Path $root 'release'),'')
-        WaitFor 'delayed start is unread' {EventKey '작업 재개' 'unread'}
+        WaitFor 'delayed start updates the existing reply' {(EventKey '작업 재개' 'unread') -eq $queuedKey}
         Click (ById 'PmChatTab')
         WaitFor 'started reply'  {ByName '팝업 미종료 원인 파악 · 사용자의 요청으로 실행을 시작했습니다.'}
         if(ByName '팝업 미종료 원인 파악 · 사용자가 재개를 요청했습니다. 실행 순서를 기다립니다.'){throw 'obsolete queue reply remained'}

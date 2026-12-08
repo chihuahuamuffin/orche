@@ -9,7 +9,6 @@ namespace LocalWorkbench;
 public sealed partial class MainWindow
 {
     private readonly Dictionary<string,FrameworkElement> lineViews=new();
-    private readonly HashSet<string> markedUpdates=new();
     private string? pendingScrollKey,unreadBoundaryKey;
     private double pendingTop;
 
@@ -19,7 +18,26 @@ public sealed partial class MainWindow
 
     private void ReadMirroredReports(Conversation child,IEnumerable<ChatLine> seen)
     {
-        if(child.Board!=null || ManagerOf(child) is not {} pm)return;
+        if(child.Board!=null)
+        {
+            foreach(var group in seen.Where(m=>m.PmSessionIds is {Length:1} && m.PmSourceMessageKey!=null).GroupBy(m=>m.PmSessionIds![0]))
+            {
+                var origin=chats.FirstOrDefault(c=>c.Id==group.Key);
+                if(origin==null)continue;
+                var keys=group.Select(m=>m.PmSourceMessageKey).ToHashSet();
+                var originals=origin.Messages.Where(m=>keys.Contains(m.PmSourceMessageKey??m.NavigationKey)).ToArray();
+                if(originals.Length==0)continue;
+                foreach(var line in originals)
+                {
+                    line.SourceRead=true;line.PmUnread=false;
+                    ResultRead?.Invoke(TrayIcon.AlertTag(origin.Id,line.NavigationKey));
+                }
+                if(!origin.Messages.Any(m=>m.PmUnread))origin.UnreadResultTag=null;
+                store.Save(origin);
+            }
+            return;
+        }
+        if(ManagerOf(child) is not {} pm)return;
         var mirrors=pm.ReadReportsFrom(child.Id,seen);
         if(mirrors.Length==0)return;
         foreach(var mirror in mirrors)
@@ -39,7 +57,6 @@ public sealed partial class MainWindow
         if(chat==current)
         {
             unreadBoundaryKey=null;
-            markedUpdates.Clear();
             DrawCurrent();
         }
         DrawList();
@@ -52,14 +69,13 @@ public sealed partial class MainWindow
 
     private void BeginTranscriptVisit(Conversation? chat,string? notificationTarget)
     {
-        lineViews.Clear();markedUpdates.Clear();
+        lineViews.Clear();
         if(chat?.UnreadResultTag!=null && !chat.Messages.Any(m=>m.PmUnread) &&
             chat.Messages.LastOrDefault() is {} legacy)legacy.PmUnread=true;
         unreadBoundaryKey=chat?.Messages.FirstOrDefault(m=>m.PmUnread && m.ReportUpdatedAt==null)?.NavigationKey;
         var target=chat?.Messages.FirstOrDefault(m=>m.NavigationKey==notificationTarget) ??
-            chat?.Messages.FirstOrDefault(m=>m.PmUnread);
+            chat?.Messages.FirstOrDefault(m=>m.PmUnread && chat.MentionsUser(m)) ?? chat?.Messages.FirstOrDefault(m=>m.PmUnread);
         pendingScrollKey=target?.NavigationKey;pendingTop=56;
-        if(target?.ReportUpdatedAt!=null)markedUpdates.Add(target.NavigationKey);
         followTranscriptEnd=target==null;
     }
 

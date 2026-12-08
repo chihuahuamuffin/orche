@@ -166,6 +166,67 @@ public sealed partial class MainWindow
         if(c==current)ToggleArchives(sender,e);else DrawList();
     }
 
+    private sealed record MentionOption(string Label, ChatRecipient? Target=null,string? File=null)
+    {
+        public override string ToString()=>Label;
+    }
+    private IEnumerable<MentionOption> TargetOptions(Conversation source,string query)
+    {
+        var peers=chats.Where(c=>!c.Archived && StringComparer.OrdinalIgnoreCase.Equals(c.Project,source.Project)).ToArray();
+        var pm=peers.FirstOrDefault(c=>c.Board!=null);
+        IEnumerable<ChatRecipient> Targets()
+        {
+            yield return new("프로젝트 PM",pm?.Id??"", "프로젝트 PM");
+            foreach(var chat in peers.Where(c=>c.Board==null))
+            {
+                yield return new("세션 리더",chat.Id,chat.Title);
+                if(!runs.TryGetValue(chat,out var run))continue;
+                foreach(var job in chat.Messages.SelectMany(m=>(m.Workers??[]).Concat(m.Run?.Attempts??[])).DistinctBy(j=>j.Id).Where(j=>run.Control.CanAddress(j.Id)))
+                    yield return new("워커",chat.Id,job.Title,job.Id);
+            }
+        }
+        foreach(var t in Targets())
+        {
+            string label=t.Role+" · "+(t.Role=="프로젝트 PM"?"프로젝트 전체":t.Title);
+            if(t.WorkerId!=null)label+=" · "+peers.First(c=>c.Id==t.ChatId).Title;
+            if(label.Contains(query,StringComparison.OrdinalIgnoreCase))yield return new(label,t);
+        }
+    }
+    private readonly HashSet<string> sendingMentions=new();
+    private async Task SendMention(Conversation source,ChatRecipient recipient)
+    {
+        string original=source.Draft;
+        string prompt=original[recipient.Prefix.Length..].TrimStart();
+        var files=source.DraftFiles.ToArray();
+        if(string.IsNullOrWhiteSpace(prompt) && files.Length==0){Notify("대상에게 전달할 내용을 입력해 주세요.");return;}
+        var target=chats.FirstOrDefault(c=>c.Id==recipient.ChatId && !c.Archived && StringComparer.OrdinalIgnoreCase.Equals(c.Project,source.Project));
+        if(target==null){Notify("이 대상은 현재 호출할 수 없습니다.");return;}
+        if(!sendingMentions.Add(source.Id))return;
+        try
+        {
+            if(runs.TryGetValue(target,out var run) && run.Cancellation.IsCancellationRequested){Notify("대상 세션이 중지 중입니다.");return;}
+            if(recipient.WorkerId is {} id)
+            {
+                if(run==null || !await run.Control.AddressWorker(id,prompt,files,run.Cancellation.Token))
+                {Notify("워커가 지시를 받지 못했습니다. 입력을 유지합니다.");return;}
+                target.Messages.Add(new("나","워커 직접 지시",prompt,Files:files){Recipient=recipient});
+                store.Save(target);
+            }
+            if(source!=target)source.Messages.Add(new("나","다른 세션에 보낸 지시",prompt,Files:files){Recipient=recipient});
+            if(source.Draft==original){source.Draft="";source.DraftRecipient=null;}
+            source.DraftFiles.RemoveAll(f=>files.Contains(f));store.Save(source);
+            if(current==source)
+            {
+                painting=true;Composer.Text=source.Draft;painting=false;
+                HideMentions();DrawCurrent();Controls();
+            }
+            if(recipient.WorkerId==null)
+                _=Send(scheduled:target,userInstruction:prompt,userFiles:files,recipient:recipient);
+            else if(target==current)DrawCurrent();
+        }
+        catch(Exception ex){Notify("멘션 전달 중 오류 · "+ex.Message);}
+        finally{sendingMentions.Remove(source.Id);}
+    }
     private CancellationTokenSource? mentionLookup;
     private int mentionStart,mentionEnd;
     private void HideMentions()
@@ -181,28 +242,40 @@ public sealed partial class MainWindow
         {
             await Task.Delay(160,lookup.Token);
             string text=Composer.Text;int caret=Composer.SelectionStart;
-            var match=Regex.Match(text[..caret],@"(?:^|\s)@(?<term>[^\s@]*)$");
+            string before=text[..caret];
+            var match=Regex.Match(before,@"(?:^|\s)@(?<term>[^\s@]*)$");
+            if(!match.Success && chat.DraftRecipient==null)
+                match=Regex.Match(before,@"^@(?<term>[^@\r\n]+)$");
             if(!match.Success)return;
             var term=match.Groups["term"];
+            var targets=term.Index==1?TargetOptions(chat,term.Value).ToArray():[];
+            mentionStart=term.Index-1;mentionEnd=caret;
+            if(targets.Length>0){FileMentions.ItemsSource=targets;FileMentions.SelectedIndex=-1;FileMentions.Visibility=Visibility.Visible;}
             var files=await ProjectFiles.Find(chat.Project,term.Value,lookup.Token);
-            if(lookup.IsCancellationRequested || current!=chat || Composer.Text!=text || Composer.SelectionStart!=caret || files.Length==0)return;
-            mentionStart=term.Index-1;mentionEnd=caret;FileMentions.ItemsSource=files;FileMentions.SelectedIndex=-1;FileMentions.Visibility=Visibility.Visible;
+            if(lookup.IsCancellationRequested || current!=chat || Composer.Text!=text || Composer.SelectionStart!=caret)return;
+            var selected=FileMentions.SelectedItem;
+            var options=targets.Concat(files.Select(f=>new MentionOption(term.Index==1?"파일 · "+f:f,File:f))).ToArray();
+            FileMentions.ItemsSource=options;FileMentions.SelectedItem=selected;FileMentions.Visibility=ToVisibility(options.Length>0);
         }
         catch(OperationCanceledException){}
         catch(IOException){}
         catch(UnauthorizedAccessException){}
         finally{if(mentionLookup==lookup)mentionLookup=null;lookup.Dispose();}
     }
-    private void InsertMention()
+    private void InsertMention(MentionOption? picked=null)
     {
-        if(FileMentions.SelectedItem is not string file || Composer.SelectionStart!=mentionEnd){HideMentions();return;}
+        var option=picked??FileMentions.SelectedItem as MentionOption;
+        if(option==null || Composer.SelectionStart!=mentionEnd){HideMentions();return;}
         var text=Composer.Text;
         if(mentionStart<0 || mentionEnd>text.Length || text[mentionStart]!='@'){HideMentions();return;}
-        string reference="`"+file+"` ";
+        var target=option.Target;
+        if(target is {Role:"프로젝트 PM",ChatId:""} && current!=null)target=target with {ChatId=GetOrCreateManager(current.Project).Id};
+        string reference=target==null?"`"+option.File+"` ":target.Prefix+" ";
+        if(target!=null && current!=null)current.DraftRecipient=target;
         Composer.Text=text[..mentionStart]+reference+text[mentionEnd..];
         Composer.SelectionStart=mentionStart+reference.Length;HideMentions();Composer.Focus(FocusState.Programmatic);
     }
-    private void PickMention(object sender,TappedRoutedEventArgs e)=>InsertMention();
+    private void PickMention(object sender,ItemClickEventArgs e)=>InsertMention(e.ClickedItem as MentionOption);
     private bool MentionKey(KeyRoutedEventArgs e)
     {
         if(FileMentions.Visibility!=Visibility.Visible)return false;
